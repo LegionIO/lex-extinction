@@ -1,8 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/settings'
+
 module Legion
   module Extensions
     module Extinction
+      def self.default_settings(**)
+        Legion::Extensions::Extinction::Settings::DEFAULTS.dup
+      end
+
       module Settings
         DEFAULTS = {
           enabled:               true,
@@ -12,14 +18,6 @@ module Legion
           archive_on_escalate:   true,
           max_history:           500
         }.freeze
-
-        def self.setting(key)
-          if defined?(Legion::Settings) && Legion::Settings[:extinction]
-            Legion::Settings[:extinction].fetch(key, DEFAULTS[key])
-          else
-            DEFAULTS[key]
-          end
-        end
       end
     end
   end

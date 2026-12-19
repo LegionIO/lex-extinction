@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.14] - 2026-12-18
+
+### Dependencies
+- Require `legion-logging` 1.5.0 or later for native exception reporting in standalone and hosted use.
+
+### Added
+- Give GAIA a read-only capability check for learning, provider calls, goal work, mesh traffic and private memory access. Honor both installation-wide stops and the existing Defense protocol.
+- Support agent-scoped reversible transitions and persist them in Data Local across restarts. Isolate their notifications from installation-wide side effects.
+- Invalidate model results across a pause and release, even after bounded history compaction.
+
+### Fixed
+- Use the SQLite connection and registered migrations for protocol records and archives. Earlier calls to missing key-value methods could lose containment across restarts.
+- Check the latest durable level inside each transition transaction. Reject invalid state and withhold private capabilities when storage is unavailable.
+- Load extension defaults from `extensions.extinction` and report operational failures without including private request or database text. Move any prior top-level settings to this namespace.
+- Read the same extension settings from standalone clients and the host monitor. Propagate programming errors from host notifications.
+- Mark offline simulations explicitly and withhold their side effects. A loaded host cannot fall back to simulation after a database failure.
+
+## [0.2.13] - 2026-08-03
+### Changed
+- **Exception visibility (never swallow):** 1 exception-swallowing `log.debug` in `protocol_monitor` interval-setting lookup raised to `warn`.
+
 ## [0.2.12] - 2026-06-01
 ### Fixed
 - Archiver no longer hardcodes `current_protocol_level` to 0; runner passes actual protocol state level
