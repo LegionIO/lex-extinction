@@ -65,7 +65,7 @@ the named agent's state, the installation-wide state, and the existing
 `lex-agentic-defense` singleton in the same SQLite database. An invalid scope,
 unrecognized capability, inconsistent state or unavailable database denies the check.
 
-| Starting level | Additional capabilities withheld from GAIA |
+| Default starting level | Additional capabilities withheld from GAIA |
 |---|---|
 | 1 | `:mesh`, `:reason` for model calls and `:pursue` for autonomous work |
 | 2 | `:learn` for private learning and updates |
@@ -110,11 +110,39 @@ Move any previous top-level `extinction` settings under `extensions.extinction`.
 extensions:
   extinction:
     governance_required: true       # check lex-governance before full_termination
-    archive_on_escalate: true       # auto-archive at level >= 3
+    archive_on_escalate: true       # automatically archive a successful escalation
+    archive_from_level: 3           # first escalation level to archive
     stale_threshold_hours: 24       # hours before monitor reports stale protocol state
     monitor_interval: 300           # seconds between background monitor ticks
     max_history: 500                # transition records retained per scope
+    blocked_at:
+      mesh: 1
+      reason: 1
+      pursue: 1
+      learn: 2
+      read: 3
 ```
+
+Each `blocked_at` setting is the first level that denies that capability. To
+withhold private reads at isolation, set only `blocked_at.read` to `1`.
+Omitted capabilities keep the defaults above. Use integer levels from `0`
+(always denied) through the listed default. Unknown capabilities, noninteger
+values and later thresholds invalidate the entire map and deny all capability
+checks. Changing these settings leaves the recorded level, authority rules
+and transition history intact.
+
+Use booleans for `governance_required` and `archive_on_escalate`. With automatic archiving enabled, set
+`archive_from_level` to `1`, `2` or `3` to include that level and every higher
+level. The separate archive before full termination still runs. A malformed
+archive policy rejects escalation before any change. An invalid governance
+switch rejects termination.
+
+`max_history` accepts integers from 1 through 500. A successful transition
+trims only its scope's history. It preserves the latest decision and previously
+saved archives. Invalid limits prevent the transition. Both monitor durations
+accept positive, finite numbers, including fractions. The actor reads
+`monitor_interval` when it starts. The runner reads `stale_threshold_hours` on
+each check.
 
 ## Actors
 

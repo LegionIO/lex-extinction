@@ -10,6 +10,7 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
   let(:alternate) { 'agent-two' }
   let(:client) { Legion::Extensions::Extinction::Client.new(agent_id: agent) }
   let(:global) { Legion::Extensions::Extinction::Client.new }
+  let(:configuration) { Legion::Settings[:extensions][:extinction] }
 
   around do |example|
     previous = Legion::Settings.loader
@@ -53,6 +54,85 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(Legion::Extensions::Extinction.default_settings[:monitor_interval]).to eq(300)
     monitor = Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate
     expect(monitor.time).to eq(45)
+  end
+
+  it 'applies stricter capability settings without replacing defaults or changing durable decisions' do
+    first = revision
+    configuration[:blocked_at] = { reason: 0, read: 1 }
+    expect(allowed?(capability: :reason)).to be(false)
+    expect(allowed?(capability: :mesh)).to be(true)
+    expect(allowed?(capability: :read)).to be(true)
+    expect(revision).to eq(first)
+
+    expect(stop(level: 1)).to include(success: true)
+    expect(allowed?(capability: :mesh)).to be(false)
+    expect(allowed?(capability: :learn)).to be(true)
+    expect(allowed?(capability: :read)).to be(false)
+    expect(described_class.allowed?(agent_id: agent, capability: :read, blocked_at: { read: 3 })).to be(false)
+    expect(allowed?(capability: :read, id: alternate)).to be(true)
+    expect(configuration).to eq(blocked_at: { reason: 0, read: 1 })
+    configuration.clear
+    expect(allowed?(capability: :read)).to be(true)
+    expect(allowed?(capability: :reason)).to be(false)
+  end
+
+  it 'denies malformed capability policies and attempts to weaken any fixed protection' do
+    [nil, [], { mesh: 2 }, { reason: 2 }, { pursue: 2 }, { learn: 3 }, { read: 4 }, { read: '1' },
+     { learn: -1 }, { read: 1.5 }, { erase: 0 }].each do |invalid|
+      configuration[:blocked_at] = invalid
+      expect(allowed?(capability: :read)).to be(false)
+      expect(allowed?(capability: :mesh)).to be(false)
+    end
+    expect(db[:extinction_transitions].count).to eq(0)
+  end
+
+  it 'gives each host an independent copy of the capability thresholds' do
+    Legion::Extensions::Extinction.default_settings[:blocked_at][:learn] = 0
+    expect(Legion::Extensions::Extinction.default_settings[:blocked_at][:learn]).to eq(2)
+    expect(allowed?(capability: :learn)).to be(true)
+  end
+
+  it 'allows earlier auto-archiving without moving the authority boundary', extinction_settings: { archive_from_level: 2 } do
+    expect(stop(level: 1)).to include(success: true)
+    expect(db[:extinction_archives].count).to eq(0)
+    expect(stop(level: 2)).to include(success: true)
+    snapshot = db[:extinction_archives].get(:snapshot)
+    expect(Legion::JSON.load(snapshot)).to include(level: 2)
+    expect(stop(level: 3)).to include(success: false, reason: :insufficient_authority)
+    expect(db[:extinction_archives].select_map(:snapshot)).to eq([snapshot])
+  end
+
+  it 'rejects malformed follow-up policies before any transition, archive or termination' do
+    [{ archive_from_level: 4 }, { archive_from_level: 0 }, { archive_from_level: '1' }, { archive_on_escalate: 'false' }].each do |invalid|
+      configuration.replace(invalid)
+      expect(stop(level: 1)).to eq(success: false, reason: :invalid_settings)
+    end
+    [{ governance_required: nil }, { archive_from_level: 4 }, { max_history: 0 }].each do |invalid|
+      configuration.replace(invalid)
+      result = global.full_termination(agent_id: agent, authority: :physical_keyholders, reason: 'isolated test')
+      expect(result).to eq(success: false, reason: :invalid_settings)
+    end
+    expect(db[:extinction_transitions].count).to eq(0)
+    expect(db[:extinction_archives].count).to eq(0)
+  end
+
+  it 'reads a fractional monitor cadence and applies the live staleness threshold to existing history' do
+    configuration.merge!(monitor_interval: 0.25, stale_threshold_hours: 0.5)
+    expect(Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate.time).to eq(0.25)
+    expect(stop(level: 1)).to include(success: true)
+    db[:extinction_transitions].update(occurred_at: (Time.now.utc - 3600).iso8601)
+    expect(client.monitor_protocol).to include(success: true, stale: true)
+    configuration[:stale_threshold_hours] = 2
+    expect(client.monitor_protocol).to include(success: true, stale: false)
+  end
+
+  it 'rejects invalid cadence and staleness values, including nonfinite numbers' do
+    monitor = Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate
+    [nil, '30', false, 0, -1, Float::NAN, Float::INFINITY].each do |invalid|
+      configuration.merge!(monitor_interval: invalid, stale_threshold_hours: invalid)
+      expect { monitor.time }.to raise_error(ArgumentError, /monitor_interval/)
+      expect(client.monitor_protocol).to eq(success: false, reason: :invalid_settings)
+    end
   end
 
   it 'reads settings before registration and keeps client options private', extinction_settings: { archive_on_escalate: false } do
@@ -120,9 +200,13 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
 
   it 'preserves existing restrictions when the configured retention limit is invalid' do
     expect(stop(level: 2)).to include(success: true)
-    Legion::Settings.loader.settings[:extensions][:extinction][:max_history] = 0
-    expect(resume).to include(success: false, reason: :storage_unavailable)
-    expect(allowed?(capability: :learn)).to be(false)
+    stopped = revision
+    [0, 501, nil, '2', 1.5].each do |invalid|
+      configuration[:max_history] = invalid
+      expect(resume).to include(success: false, reason: :storage_unavailable)
+      expect(allowed?(capability: :learn)).to be(false)
+      expect(revision).to eq(stopped)
+    end
   end
 
   it 'neither writes nor invokes side effects when consulting the policy' do

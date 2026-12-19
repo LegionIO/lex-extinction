@@ -12,7 +12,7 @@ module Legion
           include Legion::Data::Helper
           include Legion::Settings::Helper
 
-          MAX_HISTORY = 500
+          MAX_HISTORY = Legion::Extensions::Extinction::Settings::MAX_HISTORY
 
           def initialize(agent_id: nil, **)
             @store = Legion::Extensions::Extinction::Helpers::ProtocolStore.new(agent_id: agent_id)
@@ -74,7 +74,7 @@ module Legion
             # Standalone clients do not run the host's extension boot phase.
             configuration = Legion::Extensions::Extinction.default_settings.merge(settings)
             limit = configuration[:max_history]
-            unless limit.is_a?(Integer) && limit.positive?
+            unless Legion::Extensions::Extinction::Settings.valid_history?(limit: limit)
               raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable, 'invalid containment history limit'
             end
 

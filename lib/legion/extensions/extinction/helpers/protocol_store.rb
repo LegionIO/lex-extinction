@@ -7,6 +7,7 @@ require 'legion/data/helper'
 require 'legion/json'
 require 'legion/json/helper'
 require 'legion/extensions/extinction/helpers/levels'
+require 'legion/extensions/extinction/settings'
 
 module Legion
   module Extensions
@@ -77,7 +78,7 @@ module Legion
           end
 
           def change!(limit:, **)
-            unless limit.is_a?(Integer) && limit.positive?
+            unless Legion::Extensions::Extinction::Settings.valid_history?(limit: limit)
               raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable, 'invalid containment history limit'
             end
 

@@ -21,6 +21,9 @@ module Legion
             # them in response to a transition addressed to just one agent.
             return { success: false, reason: :installation_only } if !agent_id.nil? && level == 4
 
+            configuration = Legion::Extensions::Extinction.default_settings.merge(settings)
+            return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Settings.valid_archive?(policy: configuration)
+
             result = protocol_state(agent_id: agent_id).escalate(level: level, authority: authority, reason: reason)
             return result if !result[:success] || result[:simulated]
 
@@ -28,8 +31,7 @@ module Legion
             emit_escalation_event(level: level, authority: authority, reason: reason, agent_id: agent_id)
             record_audit(action: :escalate, details: { level: level, authority: authority, reason: reason, agent_id: agent_id }.compact)
 
-            configuration = Legion::Extensions::Extinction.default_settings.merge(settings)
-            if configuration[:archive_on_escalate] && level >= 3
+            if configuration[:archive_on_escalate] && level >= configuration[:archive_from_level]
               archive_agent(agent_id: agent_id || 'self', reason: "auto-archive at level #{level}", metadata: { triggered_by: :escalate })
             end
 
@@ -68,15 +70,16 @@ module Legion
           end
 
           def monitor_protocol(agent_id: nil, **)
+            threshold_hours = Legion::Extensions::Extinction.default_settings.merge(settings)[:stale_threshold_hours]
+            return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Settings.valid_duration?(value: threshold_hours)
+
             state = protocol_state(agent_id: agent_id).to_h
             last_change = state[:last_change]
             stale       = false
 
             if last_change
-              configuration   = Legion::Extensions::Extinction.default_settings.merge(settings)
-              threshold_hours = configuration[:stale_threshold_hours]
-              changed_at      = Time.iso8601(last_change[:at])
-              stale           = changed_at && (Time.now.utc - changed_at) > (threshold_hours * 3600)
+              changed_at = Time.iso8601(last_change[:at])
+              stale = (Time.now.utc - changed_at) > (threshold_hours * 3600)
             end
 
             {
@@ -212,6 +215,8 @@ module Legion
           # Governance and Audit are optional extensions installed by the host.
           def governance_check(authority:, level: 4)
             configuration = Legion::Extensions::Extinction.default_settings.merge(settings)
+            return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Settings.valid_termination?(policy: configuration)
+
             return { success: true } unless configuration[:governance_required]
             return { success: true } unless defined?(Legion::Extensions::Agentic::Social::Governance)
 

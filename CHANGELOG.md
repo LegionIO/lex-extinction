@@ -9,6 +9,7 @@
 - Give GAIA a read-only capability check for learning, provider calls, goal work, mesh traffic and private memory access. Honor both installation-wide stops and the existing Defense protocol.
 - Support agent-scoped reversible transitions and persist them in Data Local across restarts. Isolate their notifications from installation-wide side effects.
 - Invalidate model results across a pause and release, even after bounded history compaction.
+- Let operators withhold GAIA capabilities earlier through `extensions.extinction.blocked_at` and start automatic archives earlier with `archive_from_level`. Existing protection levels remain the latest allowed thresholds.
 
 ### Fixed
 - Use the SQLite connection and registered migrations for protocol records and archives. Earlier calls to missing key-value methods could lose containment across restarts.
@@ -16,6 +17,7 @@
 - Load extension defaults from `extensions.extinction` and report operational failures without including private request or database text. Move any prior top-level settings to this namespace.
 - Read the same extension settings from standalone clients and the host monitor. Propagate programming errors from host notifications.
 - Mark offline simulations explicitly and withhold their side effects. A loaded host cannot fall back to simulation after a database failure.
+- Validate capability thresholds, archive and governance switches, transition history limits and monitor durations before using them. Preserve the stored decisions and archives when the policy changes.
 
 ## [0.2.13] - 2026-08-03
 ### Changed

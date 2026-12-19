@@ -2,6 +2,7 @@
 
 require 'legion/extensions/extinction/helpers/operation_error'
 require 'legion/extensions/extinction/helpers/protocol_store'
+require 'legion/extensions/extinction/settings'
 
 module Legion
   module Extensions
@@ -10,8 +11,6 @@ module Legion
       # eraser is loaded or called by a permission check.
       module Containment
         extend Legion::Logging::Helper
-
-        BLOCKED_AT = { mesh: 1, reason: 1, pursue: 1, learn: 2, read: 3 }.freeze
 
         def self.prepare!(**)
           Legion::Extensions::Extinction::Helpers::ProtocolStore.new.prepare!
@@ -35,7 +34,18 @@ module Legion
         end
 
         def self.allowed?(agent_id:, capability:, **options)
-          threshold = BLOCKED_AT[capability]
+          # This read-only entry point also works before host registration.
+          configured = Legion::Extensions::Extinction.settings
+          return false unless configured.is_a?(Hash)
+
+          defaults = Legion::Extensions::Extinction.default_settings[:blocked_at]
+          overrides = configured.fetch(:blocked_at, defaults)
+          return false unless overrides.is_a?(Hash)
+
+          levels = defaults.merge(overrides)
+          return false unless Legion::Extensions::Extinction::Settings.valid_blocks?(levels: levels)
+
+          threshold = levels[capability]
           return false unless threshold
 
           result = status(agent_id: agent_id)
