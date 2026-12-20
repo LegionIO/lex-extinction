@@ -12,6 +12,7 @@
 - Let operators withhold GAIA capabilities earlier through `extensions.extinction.blocked_at` and start automatic archives earlier with `archive_from_level`. Existing protection levels remain the latest allowed thresholds.
 
 ### Fixed
+- Schedule `ProtocolMonitor` through the standard `Every` runner selector so each tick checks protocol state without the legacy dispatch warning.
 - Use the SQLite connection and registered migrations for protocol records and archives. Earlier calls to missing key-value methods could lose containment across restarts.
 - Check the latest durable level inside each transition transaction. Reject invalid state and withhold private capabilities when storage is unavailable.
 - Load extension defaults from `extensions.extinction` and report operational failures without including private request or database text. Move any prior top-level settings to this namespace.

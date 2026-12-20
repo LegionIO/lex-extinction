@@ -50,9 +50,19 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     target.deescalate(target_level: 0, authority: authority, reason: 'reviewed')
   end
 
-  it 'uses the host monitor interval and registers its canonical default', extinction_settings: { monitor_interval: 45 } do
-    expect(Legion::Extensions::Extinction.default_settings[:monitor_interval]).to eq(300)
+  it 'selects the extinction monitor through the Every runner path' do
     monitor = Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate
+    expect(monitor.use_runner?).to be(true)
+    expect(monitor.runner_class).to eq(Legion::Extensions::Extinction::Runners::Extinction)
+    expect(monitor.function).to eq(:monitor_protocol)
+    expect(monitor.runner_class.public_send(monitor.function)).to include(success: true, stale: false)
+  end
+
+  it 'reads the registered monitor interval and its host override' do
+    configuration.merge!(Legion::Extensions::Extinction.default_settings)
+    monitor = Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate
+    expect(monitor.time).to eq(300)
+    configuration[:monitor_interval] = 45
     expect(monitor.time).to eq(45)
   end
 

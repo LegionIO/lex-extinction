@@ -12,12 +12,12 @@ module Legion
               Legion::Extensions::Extinction::Runners::Extinction
             end
 
-            def runner_function
-              'monitor_protocol'
+            def function
+              :monitor_protocol
             end
 
             def time(**)
-              interval = Legion::Extensions::Extinction.default_settings.merge(settings)[:monitor_interval]
+              interval = settings[:monitor_interval]
               unless Legion::Extensions::Extinction::Settings.valid_duration?(value: interval)
                 raise ArgumentError, 'extensions.extinction.monitor_interval must be a finite positive number of seconds'
               end
