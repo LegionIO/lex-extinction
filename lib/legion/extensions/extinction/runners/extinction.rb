@@ -16,7 +16,9 @@ module Legion
           include Legion::Settings::Helper
           extend self
 
-          def escalate(level:, authority:, reason:, agent_id: nil, **)
+          def escalate(level:, authority:, reason:, agent_id: nil, expected_simulation: nil, **)
+            return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
+
             # The existing erasure effects are installation-wide. Never invoke
             # them in response to a transition addressed to just one agent.
             return { success: false, reason: :installation_only } if !agent_id.nil? && level == 4
@@ -24,10 +26,14 @@ module Legion
             configuration = Legion::Extensions::Extinction.default_settings.merge(settings)
             return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Settings.valid_archive?(policy: configuration)
 
-            result = protocol_state(agent_id: agent_id).escalate(level: level, authority: authority, reason: reason)
+            result = protocol_state(agent_id: agent_id).escalate(level: level, authority: authority, reason: reason,
+                                                                 expected_simulation: expected_simulation)
             return result if !result[:success] || result[:simulated]
 
-            enforce_escalation_effects(level) if agent_id.nil?
+            if agent_id.nil?
+              effect = enforce_escalation_effects(level)
+              result = result.merge(erasure: effect) if level == 4
+            end
             emit_escalation_event(level: level, authority: authority, reason: reason, agent_id: agent_id)
             record_audit(action: :escalate, details: { level: level, authority: authority, reason: reason, agent_id: agent_id }.compact)
 
@@ -45,6 +51,8 @@ module Legion
           end
 
           def deescalate(target_level:, authority:, reason:, agent_id: nil, **)
+            return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
+
             result = protocol_state(agent_id: agent_id).deescalate(target_level: target_level, authority: authority, reason: reason)
             return result if !result[:success] || result[:simulated]
 
@@ -60,6 +68,8 @@ module Legion
           end
 
           def extinction_status(agent_id: nil, **)
+            return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
+
             state = protocol_state(agent_id: agent_id).to_h
             level_info = Legion::Extensions::Extinction::Helpers::Levels.level_info(state[:current_level])
             { success: true, state: state, level_info: level_info }
@@ -70,6 +80,8 @@ module Legion
           end
 
           def monitor_protocol(agent_id: nil, **)
+            return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
+
             threshold_hours = Legion::Extensions::Extinction.default_settings.merge(settings)[:stale_threshold_hours]
             return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Settings.valid_duration?(value: threshold_hours)
 
@@ -78,7 +90,9 @@ module Legion
             stale       = false
 
             if last_change
-              changed_at = Time.iso8601(last_change[:at])
+              changed_at = transition_time(last_change[:at])
+              return { success: false, reason: :invalid_timestamp } unless changed_at
+
               stale = (Time.now.utc - changed_at) > (threshold_hours * 3600)
             end
 
@@ -95,14 +109,16 @@ module Legion
           end
 
           def archive_agent(agent_id:, reason:, metadata: {}, **)
-            simulated = !local_data_connected?
+            return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
+
+            simulated = agent_id.nil? && !local_data_connected?
             level = if simulated
                       protocol_state.current_level
                     else
                       Legion::Extensions::Extinction::Helpers::ProtocolStore.new(agent_id: agent_id).effective_policy.fetch(:level)
                     end
             record = archiver.archive(agent_id: agent_id, reason: reason, metadata: metadata,
-                                      current_level: level)
+                                      current_level: level, persist: !simulated)
             return { success: true, simulated: true, archive: record } if simulated
 
             record_audit(action: :archive, details: { agent_id: agent_id, reason: reason })
@@ -114,6 +130,8 @@ module Legion
           end
 
           def full_termination(agent_id:, authority:, reason:, **)
+            return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
+
             gate = governance_check(authority: authority)
             return gate unless gate[:success]
 
@@ -121,14 +139,17 @@ module Legion
                                            metadata: { termination: true, authority: authority })
             return archive_result unless archive_result[:success]
 
-            escalate_result = escalate(level: 4, authority: authority, reason: reason)
+            escalate_result = escalate(level: 4, authority: authority, reason: reason, expected_simulation: archive_result[:simulated] == true)
             return escalate_result unless escalate_result[:success]
+            unless escalate_result[:simulated] || escalate_result[:erasure] == :confirmed
+              return escalate_result.merge(success: false, reason: :erasure_unconfirmed)
+            end
 
             result = { success: true, agent_id: agent_id, archive: archive_result[:archive], terminated_at: Time.now.utc.iso8601 }
             return result.merge(simulated: true) if escalate_result[:simulated]
 
             record_audit(action: :full_termination, details: { agent_id: agent_id, authority: authority, reason: reason })
-            result
+            result.merge(erasure: :confirmed)
           end
 
           # Reset internal state for test isolation
@@ -138,6 +159,24 @@ module Legion
           end
 
           private
+
+          def invalid_agent?(agent_id)
+            !agent_id.nil? && !Legion::Extensions::Extinction::Helpers::ProtocolStore.valid_agent?(agent_id: agent_id)
+          end
+
+          def transition_time(value)
+            raise ArgumentError, 'invalid transition timestamp' unless value.is_a?(String) && value.ascii_only?
+
+            parsed = Time.iso8601(value)
+            # Time.iso8601 can normalize invalid calendar dates into the next month.
+            raise ArgumentError, 'invalid transition timestamp' unless value.start_with?(parsed.strftime('%FT%T'))
+
+            parsed
+          rescue ArgumentError, RangeError => e
+            error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Invalid containment transition timestamp')
+            handle_exception(error, level: :warn, operation: :monitor_protocol, error_type: e.class.name)
+            nil
+          end
 
           def protocol_state(agent_id: nil)
             return Legion::Extensions::Extinction::Helpers::ProtocolState.new(agent_id: agent_id) unless agent_id.nil?
@@ -166,7 +205,7 @@ module Legion
               log.warn '[extinction] notifying privatecore of memory lockdown' if defined?(Legion::Extensions::Privatecore)
               emit_level_event(level, reason)
             when 4
-              log.warn '[extinction] cryptographic erasure: beginning irreversible termination'
+              log.warn '[extinction] irreversible level 4 containment recorded'
               emit_level_event(level, reason)
               trigger_cryptographic_erasure
             end
@@ -174,12 +213,33 @@ module Legion
 
           # Privatecore is an optional extension. Only the host can load it.
           def trigger_cryptographic_erasure
-            if defined?(Legion::Extensions::Privatecore::Runners::Privatecore)
-              log.info '[extinction] invoking privatecore cryptographic erasure'
-              client = Legion::Extensions::Privatecore::Client.new if defined?(Legion::Extensions::Privatecore::Client)
-              client&.full_erasure(traces: [], agent_id: 'self')
+            if defined?(Legion::Extensions::Privatecore::Runners::Privatecore) && defined?(Legion::Extensions::Privatecore::Client)
+              client = Legion::Extensions::Privatecore::Client.new
             end
-            log.warn '[extinction] cryptographic erasure complete'
+            unless client.respond_to?(:full_erasure)
+              log.warn '[extinction] privatecore erasure unavailable'
+              return :unavailable
+            end
+
+            response = client.full_erasure(traces: [], agent_id: 'self')
+            unless erasure_confirmed?(response)
+              log.error '[extinction] privatecore did not confirm erasure'
+              return :unconfirmed
+            end
+
+            log.warn '[extinction] privatecore confirmed erasure'
+            :confirmed
+          rescue StandardError => e
+            error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Privatecore erasure failed')
+            handle_exception(error, level: :error, handled: false, operation: :trigger_cryptographic_erasure, error_type: e.class.name)
+            raise
+          end
+
+          def erasure_confirmed?(response)
+            return true if response.equal?(true)
+
+            response.is_a?(Hash) && response[:success].equal?(true) &&
+              !response[:error] && !response[:simulated] && !response[:skipped] && !response[:queued]
           end
 
           # The optional LegionIO host supplies the event bus. Standalone

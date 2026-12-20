@@ -38,12 +38,8 @@ client.escalate(level: 1, authority: :governance_council, reason: 'Anomalous beh
 client.deescalate(target_level: 0, authority: :governance_council, reason: 'Issue resolved')
 # => { success: true, previous_level: 1, current_level: 0 }
 
-# Full termination (governance check + archive + escalate to level 4)
-client.full_termination(
-  agent_id: 'agent-42',
-  authority: :physical_keyholders,
-  reason: 'Unrecoverable safety violation'
-)
+# Archive the installation. Before a standalone client connects, this is a simulation.
+client.archive_agent(agent_id: nil, reason: 'Post-incident review')
 ```
 
 ## GAIA containment
@@ -91,6 +87,13 @@ remains installation-wide. Use `extinction_status` for the selected protocol's h
 and `Legion::Extensions::Extinction::Containment.status` for the effective level. Every transition still requires
 the authority for the stricter level. The host must authenticate that authority.
 
+Invalid agent identifiers return `success: false, reason: :invalid_agent`. Requests
+that retarget a bound client return `:scope_mismatch`. A named archive uses the
+agent's effective level and requires Data Local, including when the caller supplies
+the agent ID to an unbound client. With storage offline it returns
+`:storage_unavailable`. Only an unhosted installation simulation can archive
+offline by explicitly passing `agent_id: nil`. Its result includes `simulated: true`.
+
 ## Runner Methods
 
 | Method | Key Args | Returns |
@@ -101,6 +104,32 @@ the authority for the stricter level. The host must authenticate that authority.
 | `monitor_protocol` | — | `{ success:, state:, stale:, checked_at: }` |
 | `archive_agent` | `agent_id:, reason:, metadata: {}` | `{ success:, archive: }` |
 | `full_termination` | `agent_id:, authority:, reason:` | governance check → archive → escalate(4) |
+
+If the latest transition has an invalid timestamp, `monitor_protocol` returns
+`{ success: false, reason: :invalid_timestamp }`. The monitor checks the record again
+on the next tick. The containment decision remains in effect.
+
+### Level 4 and erasure
+
+Level 4 is an irreversible installation-wide stop. The `agent_id` on
+`full_termination` selects the archive subject. A client bound to one agent
+cannot request this operation. A successful durable level 4 `escalate` reports
+the recorded level and the optional Privatecore client's erasure outcome.
+
+| `erasure` | Meaning |
+|---|---|
+| `:unavailable` | The host has no compatible public Privatecore client. |
+| `:unconfirmed` | The client did not explicitly report successful erasure. |
+| `:confirmed` | The client reported success. This does not independently verify deletion of stored copies. |
+
+Without confirmation, `full_termination` returns `success: false`,
+`reason: :erasure_unconfirmed`, the erasure outcome and `current_level: 4`.
+If the client raises, the runner reports a sanitized error and propagates the
+original exception. In either case, the committed level remains irreversible.
+Repeating the same escalation cannot retry erasure. An explicitly unscoped
+offline simulation never calls Privatecore. If the storage mode changes
+between the archive and escalation, termination stops before the transition
+and reports `:storage_unavailable`.
 
 ## Configuration
 
@@ -152,7 +181,6 @@ each check.
 
 ## Architecture Notes
 
-- The legacy level 4 runner may call the optional `lex-privatecore` client. A containment decision provides no evidence that stored copies were erased.
 - Data Local stores bounded transition histories and archives using opaque scope keys. Only an unscoped standalone client can simulate a protocol before Data Local connects. Simulated transitions report `simulated: true`, emit no effects and never supply a GAIA permission decision.
 - Installation-wide escalations and de-escalations emit `extinction.escalated`, `extinction.deescalated` and `extinction.level_N` notifications when the event bus is present. Both scopes report to the audit extension when available.
 - `lex-governance` integration is guarded with `defined?()` — the gem functions without it.

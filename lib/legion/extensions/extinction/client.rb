@@ -49,12 +49,12 @@ module Legion
 
         def archive_agent(**kwargs)
           return scope_error if mismatched?(kwargs)
-          return { success: false, reason: :storage_unavailable } if !@opts[:agent_id].nil? && !local_data_connected?
 
           super(**@opts, **kwargs)
         end
 
         def full_termination(**)
+          return { success: false, reason: :invalid_agent } if invalid_agent?(@opts[:agent_id])
           return { success: false, reason: :installation_only } unless @opts[:agent_id].nil?
 
           super(**@opts, **)

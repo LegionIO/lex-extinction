@@ -29,8 +29,8 @@ module Legion
             simulation? ? @simulation.map(&:dup) : @store.history
           end
 
-          def escalate(level:, authority:, reason:, **)
-            change(action: :escalate, level: level, authority: authority, reason: reason)
+          def escalate(level:, authority:, reason:, expected_simulation: nil, **)
+            change(action: :escalate, level: level, authority: authority, reason: reason, expected_simulation: expected_simulation)
           end
 
           def deescalate(target_level:, authority:, reason:, **)
@@ -68,7 +68,7 @@ module Legion
             false
           end
 
-          def change(action:, level:, authority:, reason:)
+          def change(action:, level:, authority:, reason:, expected_simulation: nil)
             return { success: false, reason: :invalid_level } unless Legion::Extensions::Extinction::Helpers::Levels.valid_level?(level)
 
             # Standalone clients do not run the host's extension boot phase.
@@ -78,7 +78,7 @@ module Legion
               raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable, 'invalid containment history limit'
             end
 
-            result = update(limit: limit) do |previous|
+            result = update(limit: limit, expected_simulation: expected_simulation) do |previous|
               rejected = rejection(action, level, previous, authority)
               next rejected if rejected
 
@@ -89,10 +89,14 @@ module Legion
             result.except(:transition)
           end
 
-          def update(limit:, &)
-            return @store.change!(limit: limit, &) unless simulation?
+          def update(limit:, expected_simulation:, &)
+            # Only the current store decides the mode. The preceding archive can
+            # require a match but must never turn a simulation into a real stop.
+            simulated = simulation?
+            return { success: false, reason: :storage_unavailable } unless expected_simulation.nil? || simulated.equal?(expected_simulation)
+            return @store.change!(limit: limit, &) unless simulated
 
-            result = yield current_level
+            result = yield(@simulation.last&.fetch(:to) || 0)
             if result[:success]
               @simulation << result[:transition]
               @simulation.shift(@simulation.size - limit) if @simulation.size > limit

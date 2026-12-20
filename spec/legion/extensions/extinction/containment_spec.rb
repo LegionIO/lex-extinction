@@ -145,6 +145,32 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     end
   end
 
+  it 'reports corrupt recorded times without exposing them, changing containment or interrupting later checks' do
+    expect(stop(level: 2)).to include(success: true)
+    invalid = ['private malformed timestamp', '2026-02-31T00:00:00Z', Sequel.blob("\xFF".b)]
+    expect(client).to receive(:handle_exception).exactly(invalid.length).times.with(
+      an_instance_of(Legion::Extensions::Extinction::Helpers::OperationError),
+      level: :warn, operation: :monitor_protocol, error_type: 'ArgumentError'
+    ) do |report, **|
+      expect(report.message).to eq('Invalid containment transition timestamp')
+      expect(report.cause).to be_nil
+      expect(report.instance_variables).to be_empty
+    end
+    invalid.each do |value|
+      db[:extinction_transitions].update(occurred_at: value)
+      expect(client.monitor_protocol).to eq(success: false, reason: :invalid_timestamp)
+      expect(allowed?(capability: :learn)).to be(false)
+    end
+
+    db[:extinction_transitions].update(occurred_at: Time.now.utc.iso8601(6))
+    expect(client.monitor_protocol).to include(success: true, stale: false)
+  end
+
+  it 'propagates argument errors outside timestamp parsing' do
+    allow(local).to receive(:connection).and_raise(ArgumentError, 'invalid call')
+    expect { client.monitor_protocol }.to raise_error(ArgumentError, 'invalid call')
+  end
+
   it 'reads settings before registration and keeps client options private', extinction_settings: { archive_on_escalate: false } do
     expect(client.segments).to eq([:extinction])
     expect(client.settings).to include(archive_on_escalate: false, options: { agent_id: agent })
@@ -236,6 +262,42 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(allowed?(capability: :command)).to be(false)
   end
 
+  it 'rejects malformed scopes before storage, governance or other side effects' do
+    expect(local).not_to receive(:connected?)
+    expect(global).not_to receive(:governance_check)
+    rejected = { success: false, reason: :invalid_agent }
+    ['', ' anonymous ', :unknown, false, 'x' * 513, "\xFF".b].each do |id|
+      bound = Legion::Extensions::Extinction::Client.new(agent_id: id)
+      expect(stop(level: 1, target: bound)).to eq(rejected)
+      expect(resume(target: bound)).to eq(rejected)
+      expect(bound.extinction_status).to eq(rejected)
+      expect(bound.monitor_protocol).to eq(rejected)
+      expect(bound.archive_agent(reason: 'test')).to eq(rejected)
+      expect(global.archive_agent(agent_id: id, reason: 'test')).to eq(rejected)
+      expect(global.full_termination(agent_id: id, authority: :physical_keyholders, reason: 'test')).to eq(rejected)
+      expect(Legion::Extensions::Extinction::Runners::Extinction.extinction_status(agent_id: id)).to eq(rejected)
+    end
+    expect(db[:extinction_transitions].count).to eq(0)
+    expect(db[:extinction_archives].count).to eq(0)
+  end
+
+  it 'uses the effective policy of each requested agent for durable archives' do
+    expect(stop(level: 1, target: global)).to include(success: true)
+    expect(stop(level: 2)).to include(success: true)
+    expect(client.archive_agent(reason: 'bound')[:archive]).to include(agent_id: agent, level: 2)
+    expect(global.archive_agent(agent_id: agent, reason: 'named')[:archive]).to include(agent_id: agent, level: 2)
+    expect(global.archive_agent(agent_id: alternate, reason: 'other')[:archive]).to include(agent_id: alternate, level: 1)
+    expect(client.archive_agent(agent_id: alternate, reason: 'other')).to eq(success: false, reason: :scope_mismatch)
+    expect(db[:extinction_archives].count).to eq(3)
+  end
+
+  it 'refuses to report a durable archive after a disconnect between the policy read and the write' do
+    allow(local).to receive(:connected?).and_return(true, false)
+    expect(client).not_to receive(:record_audit)
+    expect(client.archive_agent(reason: 'disconnect')).to eq(success: false, reason: :storage_unavailable)
+    expect(db[:extinction_archives].count).to eq(0)
+  end
+
   it 'keeps an isolated offline simulation away from effects and the durable decision' do
     allow(local).to receive(:connected?).and_return(false)
     allow(global).to receive(:enforce_escalation_effects)
@@ -246,7 +308,11 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(global).not_to have_received(:emit_escalation_event)
     expect(global).not_to have_received(:record_audit)
     expect(allowed?(capability: :learn)).to be(false)
-    expect(client.archive_agent(reason: 'offline')).to include(success: false)
+    unavailable = { success: false, reason: :storage_unavailable }
+    expect(client.archive_agent(reason: 'offline')).to eq(unavailable)
+    expect(global.archive_agent(agent_id: agent, reason: 'offline')).to eq(unavailable)
+    expect(Legion::Extensions::Extinction::Runners::Extinction.archive_agent(agent_id: agent, reason: 'offline')).to eq(unavailable)
+    expect(db[:extinction_archives].count).to eq(0)
     allow(local).to receive(:connected?).and_return(true)
     expect(global.extinction_status).to include(success: false)
     expect(db[:extinction_transitions].count).to eq(0)
@@ -354,7 +420,101 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
   it 'rejects unverified escalations and forbids agent requests to trigger a global eraser' do
     expect(stop(level: 3)).to include(success: false, reason: :insufficient_authority)
     expect(stop(level: 4, authority: :physical_keyholders)).to include(success: false, reason: :installation_only)
+    expect(client.full_termination(authority: :physical_keyholders, reason: 'test')).to eq(success: false, reason: :installation_only)
     expect(db[:extinction_transitions].count).to eq(0)
+  end
+
+  context 'when the installation reaches irreversible containment' do
+    before do
+      stub_const('Legion::Extensions::Privatecore', Module.new)
+      allow(global.log).to receive(:warn)
+      allow(global.log).to receive(:error)
+      allow(global).to receive(:record_audit)
+    end
+
+    def install_test_client(&erase)
+      stub_const('Legion::Extensions::Privatecore::Runners::Privatecore', Module.new)
+      provider = Class.new
+      provider.define_method(:full_erasure, &erase) if erase
+      stub_const('Legion::Extensions::Privatecore::Client', provider)
+    end
+
+    def terminate_installation
+      global.full_termination(agent_id: agent, authority: :physical_keyholders, reason: 'test')
+    end
+
+    [false, true].each do |connected|
+      it "stops if Data Local changes from connected=#{connected} after the archive" do
+        allow(local).to receive(:connected?).and_return(connected)
+        allow(global).to receive(:archive_agent).and_wrap_original do |original, **args|
+          original.call(**args).tap { allow(local).to receive(:connected?).and_return(!connected) }
+        end
+        expect(global).not_to receive(:enforce_escalation_effects)
+        result = global.full_termination(agent_id: connected ? agent : nil, authority: :physical_keyholders, reason: 'test')
+        expect(result).to eq(success: false, reason: :storage_unavailable)
+        expect(db[:extinction_transitions].count).to eq(0)
+        expect(db[:extinction_archives].count).to eq(connected ? 1 : 0)
+      end
+    end
+
+    it 'distinguishes a committed level from erasure when the optional extension is absent' do
+      hide_const('Legion::Extensions::Privatecore')
+      expect(stop(level: 4, target: global, authority: :physical_keyholders)).to include(success: true, current_level: 4, erasure: :unavailable)
+      expect(global.log).to have_received(:warn).with('[extinction] privatecore erasure unavailable')
+      expect(global.log).not_to have_received(:warn).with(/confirmed|complete/)
+      expect(allowed?(capability: :read)).to be(false)
+    end
+
+    it 'preserves containment without claiming termination if the optional client has no public eraser' do
+      install_test_client
+      result = terminate_installation
+      expect(result).to eq(success: false, reason: :erasure_unconfirmed, erasure: :unavailable, previous_level: 0, current_level: 4)
+      expect(global).not_to have_received(:record_audit).with(action: :full_termination, details: anything)
+      expect(resume(target: global, authority: :physical_keyholders)).to eq(success: false, reason: :not_reversible)
+    end
+
+    [nil, false, { success: false, error: 'private failure' }, { success: true, simulated: true }, { success: true, queued: true }].each do |response|
+      it "does not report completion for a privatecore response of #{response.inspect}" do
+        install_test_client { |**| response }
+        expect(terminate_installation).to eq(success: false, reason: :erasure_unconfirmed, erasure: :unconfirmed, previous_level: 0, current_level: 4)
+        expect(global.log).to have_received(:error).with('[extinction] privatecore did not confirm erasure')
+        expect(global.log).not_to have_received(:warn).with(/confirmed|complete/)
+        expect(allowed?(capability: :read)).to be(false)
+      end
+    end
+
+    [RuntimeError, IOError, NoMethodError].each do |error_type|
+      it "reports a sanitized failure and propagates the original #{error_type} without rolling back containment" do
+        failure = error_type.new('private erasure failure')
+        failure.instance_variable_set(:@payload, 'private payload')
+        install_test_client { |**| raise failure, cause: RuntimeError.new('private cause') }
+        expect(global).to receive(:handle_exception).with(
+          an_instance_of(Legion::Extensions::Extinction::Helpers::OperationError),
+          level: :error, handled: false, operation: :trigger_cryptographic_erasure, error_type: error_type.name
+        ) do |report, **|
+          expect(report.message).to eq('Privatecore erasure failed')
+          expect(report.cause).to be_nil
+          expect(report.instance_variables).to be_empty
+          expect(report.backtrace.join).not_to include('private erasure failure', __dir__)
+        end
+        expect { terminate_installation }.to raise_error(error_type) { |error| expect(error).to equal(failure) }
+        expect(global.log).not_to have_received(:warn).with(/confirmed|complete/)
+        expect(global.extinction_status[:state]).to include(current_level: 4, reversible: false)
+        expect(allowed?(capability: :read)).to be(false)
+      end
+    end
+
+    it 'reports termination only after the existing privatecore call explicitly confirms success' do
+      calls = []
+      install_test_client do |**args|
+        calls << args
+        { success: true }
+      end
+      expect(terminate_installation).to include(success: true, erasure: :confirmed, terminated_at: a_kind_of(String))
+      expect(calls).to eq([{ traces: [], agent_id: 'self' }])
+      expect(global.log).to have_received(:warn).with('[extinction] privatecore confirmed erasure')
+      expect(global).to have_received(:record_audit).with(action: :full_termination, details: anything)
+    end
   end
 
   it 'pins the client scope even when a caller retains and mutates the original identifier' do

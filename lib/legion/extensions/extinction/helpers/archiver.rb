@@ -14,7 +14,7 @@ module Legion
             @archives = []
           end
 
-          def archive(agent_id:, reason:, metadata: {}, current_level: 0, **)
+          def archive(agent_id:, reason:, metadata: {}, current_level: 0, persist: local_data_connected?, **)
             record = {
               agent_id:       agent_id,
               reason:         reason,
@@ -24,7 +24,9 @@ module Legion
               state_snapshot: capture_state_snapshot
             }
 
-            persist_archive(record)
+            # A durable snapshot must fail if the database disappeared after the policy read.
+            Legion::Extensions::Extinction::Helpers::ProtocolStore.new(agent_id: agent_id).archive!(record: record) if persist
+            @archives << record
             record
           end
 
@@ -40,11 +42,6 @@ module Legion
             snapshot[:mesh_connected] = true if defined?(Legion::Extensions::Mesh)
             snapshot[:privatecore_active] = true if defined?(Legion::Extensions::Privatecore)
             snapshot
-          end
-
-          def persist_archive(record)
-            Legion::Extensions::Extinction::Helpers::ProtocolStore.new(agent_id: record[:agent_id]).archive!(record: record) if local_data_connected?
-            @archives << record
           end
         end
       end

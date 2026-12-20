@@ -12,6 +12,9 @@
 - Let operators withhold GAIA capabilities earlier through `extensions.extinction.blocked_at` and start automatic archives earlier with `archive_from_level`. Existing protection levels remain the latest allowed thresholds.
 
 ### Fixed
+- Reject invalid agent IDs before storage access or governance checks. Require durable storage for named archives and preserve explicitly unscoped standalone simulations.
+- Report malformed transition timestamps without exposing the stored value or disrupting later monitor checks.
+- Distinguish irreversible level 4 containment from confirmed Privatecore erasure. Report unavailable or unconfirmed erasure, sanitize failure logs and propagate the original exception.
 - Schedule `ProtocolMonitor` through the standard `Every` runner selector so each tick checks protocol state without the legacy dispatch warning.
 - Use the SQLite connection and registered migrations for protocol records and archives. Earlier calls to missing key-value methods could lose containment across restarts.
 - Check the latest durable level inside each transition transaction. Reject invalid state and withhold private capabilities when storage is unavailable.
