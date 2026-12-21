@@ -56,8 +56,10 @@ reads only `extensions.extinction`.
 
 Use the read-only entry point to check the active policy without starting workers,
 loading runners or invoking erasure.
-Call `prepare!` after Data Local connects and before starting private work. This registers
-the local migrations. Ordinary permission checks only read SQLite.
+Call `prepare!` after Data Local connects and before starting private work. It registers
+the local migrations and verifies the columns of both protocol models. Ordinary
+permission checks only read SQLite. With automatic migrations disabled, the
+installation must already have both schemas.
 
 ```ruby
 require 'legion/extensions/extinction/containment'
@@ -71,8 +73,10 @@ Use a stable, trusted installation or agent ID. The effective level is the highe
 the named agent's state, the installation-wide state, and the existing
 `lex-agentic-defense` singleton in the same SQLite database. An invalid scope,
 unrecognized capability, inconsistent state or unavailable database denies the check.
-The gate reads the Defense-owned model only when that schema exists. A missing
-Defense model or a missing table after a Defense migration also denies the check.
+The Defense model requires its table at load time. The gate checks SQLite schema
+metadata first because persisted decisions can outlive the process that registered
+the migrations. A missing Defense model or a missing table after a Defense
+migration also denies the check.
 
 | Default starting level | Additional capabilities withheld from GAIA |
 |---|---|

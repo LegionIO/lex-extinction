@@ -24,9 +24,12 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     Legion::Settings.loader.settings[:extensions][:extinction] = example.metadata.fetch(:extinction_settings, {}).dup
     Legion::Settings.get.load_module_settings(extensions: { extinction: Legion::Extensions::Extinction.default_settings })
     database = db
+    migrations = {}
     local.define_singleton_method(:connected?) { true }
     local.define_singleton_method(:connection) { database }
+    local.define_singleton_method(:registered_migrations) { migrations }
     local.define_singleton_method(:register_migrations) do |name:, path:, **|
+      migrations[name] = path
       Sequel::TimestampMigrator.new(connection, path, table: :"schema_migrations_#{name}").run
     end
     stub_const('Legion::Data::Local', local)
@@ -678,6 +681,11 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(fresh.tables).to eq([])
   ensure
     fresh&.disconnect
+  end
+
+  it 'rejects a live database with both table names and an incomplete archive schema' do
+    db.rename_column(:extinction_archives, :snapshot, :unexpected_column)
+    expect(described_class.prepare!).to be(false)
   end
 
   it 'includes persisted Defense decisions and rejects contradictory or malformed rows' do

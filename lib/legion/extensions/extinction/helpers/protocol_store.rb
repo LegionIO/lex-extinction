@@ -43,8 +43,13 @@ module Legion
             return false unless local_data_connected?
 
             Legion::Data::Local.register_migrations(name: :extinction_protocol, path: File.expand_path('../local_migrations', __dir__))
-            tables = database.tables
-            tables.include?(:extinction_transitions) && tables.include?(:extinction_archives)
+            # Registration alone does not guarantee migration. Check the live
+            # installation, including when auto-migration has been disabled.
+            db = database
+            transitions = Legion::Data::Model::Local::Extinction::Transition.on(database: db).columns!
+            archives = Legion::Data::Model::Local::Extinction::Archive.on(database: db).columns!
+            (%i[id scope previous_level current_level authority reason occurred_at] - transitions).empty? &&
+              (%i[id scope archived_at snapshot] - archives).empty?
           end
 
           def effective_policy(**)
@@ -69,12 +74,12 @@ module Legion
           end
 
           def archive!(record:, **)
-            db = database
-            unless db.table_exists?(:extinction_archives) || prepare!
+            unless Legion::Data::Local.registered_migrations.key?(:extinction_protocol) || prepare!
               raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable,
                     'missing archive schema'
             end
 
+            db = database
             saved = Legion::Data::Model::Local::Extinction::Archive.on(database: db).returning(:id).insert(
               scope: @scope, archived_at: record.fetch(:archived_at), snapshot: json_dump(record.except(:agent_id))
             )
@@ -86,12 +91,12 @@ module Legion
               raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable, 'invalid containment history limit'
             end
 
-            db = database
-            unless db.table_exists?(:extinction_transitions) || prepare!
+            unless Legion::Data::Local.registered_migrations.key?(:extinction_protocol) || prepare!
               raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable,
                     'missing extinction schema'
             end
 
+            db = database
             db.transaction(mode: :immediate, savepoint: true) do
               previous = latest(db, @scope)
               outcome = yield previous.fetch(:level)
@@ -147,15 +152,20 @@ module Legion
             level
           end
 
-          # Defense is optional, but an existing Defense installation must
-          # never lose its stop merely because its model or table is missing.
-          def defense_policy(db)
+          # Defense is optional. Its model needs the table at first load, while
+          # a persisted stop can outlive this process's migration registrations.
+          # Consult schema metadata before requiring it. A migration marker
+          # without the table indicates a damaged installation.
+          def defense_schema?(db)
             tables = db.tables
-            unless tables.include?(:extinction_state)
-              return { level: 0, revision: 0 } unless tables.include?(:schema_migrations_extinction)
+            return true if tables.include?(:extinction_state)
+            return false unless tables.include?(:schema_migrations_extinction)
 
-              raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable, 'missing defense protocol state'
-            end
+            raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable, 'missing defense protocol state'
+          end
+
+          def defense_policy(db)
+            return { level: 0, revision: 0 } unless defense_schema?(db)
 
             require DEFENSE_MODEL
             rows = Legion::Data::Model::Local::Extinction::State.current_rows(database: db)
