@@ -4,6 +4,11 @@
 
 ### Dependencies
 - Require `legion-logging` 1.5.0 or later for native exception reporting in standalone and hosted use.
+- Require `legion-data` 1.11.12 for connection-scoped local models and `legion-settings` 1.4.5 for registered defaults. Install `lex-agentic-defense` 0.1.13 or later when the local database contains Defense state.
+
+### Changed
+- Read extension settings from the native helper after registering defaults once. Use `client.options` for constructor arguments and `client.reset!` for standalone simulation cleanup. The runner exposes only the six protocol operations.
+- Pass `level:` to the level lookup helpers. The existing runner operation keywords are unchanged.
 
 ### Added
 - Give GAIA a read-only capability check for learning, provider calls, goal work, mesh traffic and private memory access. Honor both installation-wide stops and the existing Defense protocol.
@@ -12,6 +17,9 @@
 - Let operators withhold GAIA capabilities earlier through `extensions.extinction.blocked_at` and start automatic archives earlier with `archive_from_level`. Existing protection levels remain the latest allowed thresholds.
 
 ### Fixed
+- Use named local models for transitions, archives and the Defense singleton. Deny access if an existing Defense schema loses its table or model.
+- Keep installation archives separate from an agent called `self`. Reject an ignored archive write or a switch to another live database before level 4.
+- Send keyword event payloads and lifecycle audit records through the host. Check physical-keyholder authority and request human deliberation from the optional Social governance client before archiving a termination.
 - Reject invalid agent IDs before storage access or governance checks. Require durable storage for named archives and preserve explicitly unscoped standalone simulations.
 - Report malformed transition timestamps without exposing the stored value or disrupting later monitor checks.
 - Distinguish irreversible level 4 containment from confirmed Privatecore erasure. Report unavailable or unconfirmed erasure, sanitize failure logs and propagate the original exception.

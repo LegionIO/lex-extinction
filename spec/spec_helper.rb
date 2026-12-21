@@ -25,17 +25,24 @@ module Legion
 
     module Actors
       class Every
-        include Helpers::Lex
+        include Legion::Extensions::Helpers::Lex
+
+        def self.check_subtask(enabled)
+          define_method(:check_subtask?) { enabled }
+        end
+
+        def use_runner? = true
       end
 
       class Once
-        include Helpers::Lex
+        include Legion::Extensions::Helpers::Lex
       end
     end
   end
 end
 
 require 'legion/extensions/extinction'
+require 'legion/extensions/extinction/actors/protocol_monitor'
 
 RSpec.configure do |config|
   config.example_status_persistence_file_path = '.rspec_status'

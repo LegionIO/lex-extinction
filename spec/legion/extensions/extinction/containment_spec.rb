@@ -22,6 +22,7 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
 
   before do |example|
     Legion::Settings.loader.settings[:extensions][:extinction] = example.metadata.fetch(:extinction_settings, {}).dup
+    Legion::Settings.get.load_module_settings(extensions: { extinction: Legion::Extensions::Extinction.default_settings })
     database = db
     local.define_singleton_method(:connected?) { true }
     local.define_singleton_method(:connection) { database }
@@ -53,35 +54,54 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
   it 'selects the extinction monitor through the Every runner path' do
     monitor = Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate
     expect(monitor.use_runner?).to be(true)
+    expect(monitor.check_subtask?).to be(false)
     expect(monitor.runner_class).to eq(Legion::Extensions::Extinction::Runners::Extinction)
     expect(monitor.function).to eq(:monitor_protocol)
     expect(monitor.runner_class.public_send(monitor.function)).to include(success: true, stale: false)
   end
 
   it 'reads the registered monitor interval and its host override' do
-    configuration.merge!(Legion::Extensions::Extinction.default_settings)
     monitor = Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate
     expect(monitor.time).to eq(300)
     configuration[:monitor_interval] = 45
     expect(monitor.time).to eq(45)
   end
 
+  it 'uses registered defaults, partial overrides and live settings after a loader reload' do
+    replacement = Legion::Settings::Loader.new
+    allow(replacement).to receive(:load_dns_bootstrap)
+    allow(Legion::Settings::Loader).to receive(:new).and_return(replacement)
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'settings.json')
+      values = { monitor_interval: 17, archive_on_escalate: false, blocked_at: { read: 0 } }
+      File.write(path, Legion::JSON.dump({ extensions: { extinction: values } }))
+      Legion::Settings.get.load_file(path)
+      Legion::Settings.reload!
+      expect(client.settings[:archive_on_escalate]).to be(false)
+      expect(Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate.time).to eq(17)
+      expect(allowed?(capability: :read)).to be(false)
+      expect(allowed?(capability: :learn)).to be(true)
+      expect(stop(level: 3, authority: :council_plus_executive)).to include(success: true)
+      expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(0)
+    end
+  end
+
   it 'applies stricter capability settings without replacing defaults or changing durable decisions' do
     first = revision
-    configuration[:blocked_at] = { reason: 0, read: 1 }
-    expect(allowed?(capability: :reason)).to be(false)
-    expect(allowed?(capability: :mesh)).to be(true)
-    expect(allowed?(capability: :read)).to be(true)
-    expect(revision).to eq(first)
+    Legion::Settings.with_overlay(extensions: { extinction: { blocked_at: { reason: 0, read: 1 } } }) do
+      expect(allowed?(capability: :reason)).to be(false)
+      expect(allowed?(capability: :mesh)).to be(true)
+      expect(allowed?(capability: :read)).to be(true)
+      expect(revision).to eq(first)
 
-    expect(stop(level: 1)).to include(success: true)
-    expect(allowed?(capability: :mesh)).to be(false)
-    expect(allowed?(capability: :learn)).to be(true)
-    expect(allowed?(capability: :read)).to be(false)
-    expect(described_class.allowed?(agent_id: agent, capability: :read, blocked_at: { read: 3 })).to be(false)
-    expect(allowed?(capability: :read, id: alternate)).to be(true)
-    expect(configuration).to eq(blocked_at: { reason: 0, read: 1 })
-    configuration.clear
+      expect(stop(level: 1)).to include(success: true)
+      expect(allowed?(capability: :mesh)).to be(false)
+      expect(allowed?(capability: :learn)).to be(true)
+      expect(allowed?(capability: :read)).to be(false)
+      expect(described_class.allowed?(agent_id: agent, capability: :read, blocked_at: { read: 3 })).to be(false)
+      expect(allowed?(capability: :read, id: alternate)).to be(true)
+    end
+    expect(configuration).to eq(Legion::Extensions::Extinction.default_settings)
     expect(allowed?(capability: :read)).to be(true)
     expect(allowed?(capability: :reason)).to be(false)
   end
@@ -89,11 +109,12 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
   it 'denies malformed capability policies and attempts to weaken any fixed protection' do
     [nil, [], { mesh: 2 }, { reason: 2 }, { pursue: 2 }, { learn: 3 }, { read: 4 }, { read: '1' },
      { learn: -1 }, { read: 1.5 }, { erase: 0 }].each do |invalid|
-      configuration[:blocked_at] = invalid
-      expect(allowed?(capability: :read)).to be(false)
-      expect(allowed?(capability: :mesh)).to be(false)
+      Legion::Settings.with_overlay(extensions: { extinction: { blocked_at: invalid } }) do
+        expect(allowed?(capability: :read)).to be(false)
+        expect(allowed?(capability: :mesh)).to be(false)
+      end
     end
-    expect(db[:extinction_transitions].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
   end
 
   it 'gives each host an independent copy of the capability thresholds' do
@@ -104,33 +125,44 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
 
   it 'allows earlier auto-archiving without moving the authority boundary', extinction_settings: { archive_from_level: 2 } do
     expect(stop(level: 1)).to include(success: true)
-    expect(db[:extinction_archives].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(0)
     expect(stop(level: 2)).to include(success: true)
-    snapshot = db[:extinction_archives].get(:snapshot)
+    snapshot = Legion::Data::Model::Local::Extinction::Archive.on(database: db).get(:snapshot)
     expect(Legion::JSON.load(snapshot)).to include(level: 2)
     expect(stop(level: 3)).to include(success: false, reason: :insufficient_authority)
-    expect(db[:extinction_archives].select_map(:snapshot)).to eq([snapshot])
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).select_map(:snapshot)).to eq([snapshot])
+  end
+
+  it 'keeps installation archives separate from a named agent called self', extinction_settings: { archive_from_level: 1 } do
+    named = Legion::Extensions::Extinction::Client.new(agent_id: 'self')
+    expect(stop(level: 2, target: named)).to include(success: true)
+    expect(stop(level: 1, target: global)).to include(success: true)
+    rows = Legion::Data::Model::Local::Extinction::Archive.on(database: db).order(:id).all
+    expect(rows.map { |row| row[:scope] }.uniq.size).to eq(2)
+    expect(rows.map { |row| Legion::JSON.load(row[:snapshot])[:level] }).to eq([2, 1])
   end
 
   it 'rejects malformed follow-up policies before any transition, archive or termination' do
     [{ archive_from_level: 4 }, { archive_from_level: 0 }, { archive_from_level: '1' }, { archive_on_escalate: 'false' }].each do |invalid|
-      configuration.replace(invalid)
-      expect(stop(level: 1)).to eq(success: false, reason: :invalid_settings)
+      Legion::Settings.with_overlay(extensions: { extinction: invalid }) do
+        expect(stop(level: 1)).to eq(success: false, reason: :invalid_settings)
+      end
     end
     [{ governance_required: nil }, { archive_from_level: 4 }, { max_history: 0 }].each do |invalid|
-      configuration.replace(invalid)
-      result = global.full_termination(agent_id: agent, authority: :physical_keyholders, reason: 'isolated test')
-      expect(result).to eq(success: false, reason: :invalid_settings)
+      Legion::Settings.with_overlay(extensions: { extinction: invalid }) do
+        result = global.full_termination(agent_id: agent, authority: :physical_keyholders, reason: 'isolated test')
+        expect(result).to eq(success: false, reason: :invalid_settings)
+      end
     end
-    expect(db[:extinction_transitions].count).to eq(0)
-    expect(db[:extinction_archives].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(0)
   end
 
   it 'reads a fractional monitor cadence and applies the live staleness threshold to existing history' do
     configuration.merge!(monitor_interval: 0.25, stale_threshold_hours: 0.5)
     expect(Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate.time).to eq(0.25)
     expect(stop(level: 1)).to include(success: true)
-    db[:extinction_transitions].update(occurred_at: (Time.now.utc - 3600).iso8601)
+    Legion::Data::Model::Local::Extinction::Transition.on(database: db).update(occurred_at: (Time.now.utc - 3600).iso8601)
     expect(client.monitor_protocol).to include(success: true, stale: true)
     configuration[:stale_threshold_hours] = 2
     expect(client.monitor_protocol).to include(success: true, stale: false)
@@ -157,12 +189,12 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       expect(report.instance_variables).to be_empty
     end
     invalid.each do |value|
-      db[:extinction_transitions].update(occurred_at: value)
+      Legion::Data::Model::Local::Extinction::Transition.on(database: db).update(occurred_at: value)
       expect(client.monitor_protocol).to eq(success: false, reason: :invalid_timestamp)
       expect(allowed?(capability: :learn)).to be(false)
     end
 
-    db[:extinction_transitions].update(occurred_at: Time.now.utc.iso8601(6))
+    Legion::Data::Model::Local::Extinction::Transition.on(database: db).update(occurred_at: Time.now.utc.iso8601(6))
     expect(client.monitor_protocol).to include(success: true, stale: false)
   end
 
@@ -171,12 +203,15 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect { client.monitor_protocol }.to raise_error(ArgumentError, 'invalid call')
   end
 
-  it 'reads settings before registration and keeps client options private', extinction_settings: { archive_on_escalate: false } do
+  it 'reads settings before host discovery and keeps client options private', extinction_settings: { archive_on_escalate: false } do
     expect(client.segments).to eq([:extinction])
-    expect(client.settings).to include(archive_on_escalate: false, options: { agent_id: agent })
+    expect(client.settings).to include(archive_on_escalate: false)
+    expect(client.options).to eq(agent_id: agent)
+    expect(client.settings).not_to have_key(:options)
     expect(stop(level: 3, authority: :council_plus_executive)).to include(success: true)
-    expect(db[:extinction_archives].count).to eq(0)
-    expect(Legion::Settings[:extensions][:extinction]).to eq(archive_on_escalate: false)
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(0)
+    expect(configuration).to include(archive_on_escalate: false)
+    expect(configuration).not_to have_key(:options)
   end
 
   it 'does not announce a transition if SQLite ignores the write' do
@@ -184,7 +219,62 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(client).not_to receive(:emit_escalation_event)
     expect(client).not_to receive(:record_audit)
     expect(stop(level: 2)).to include(success: false, reason: :storage_unavailable)
-    expect(db[:extinction_transitions].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
+  end
+
+  it 'rejects a silently ignored archive before escalation or any effect' do
+    db.run('CREATE TRIGGER skip_archive BEFORE INSERT ON extinction_archives BEGIN SELECT RAISE(IGNORE); END')
+    expect(global).not_to receive(:escalate)
+    expect(global).not_to receive(:record_audit)
+    expect(global.full_termination(agent_id: agent, authority: :physical_keyholders, reason: 'test'))
+      .to eq(success: false, reason: :storage_unavailable)
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(0)
+  end
+
+  it 'uses the keyword event bus and audit writer contracts for both scopes' do
+    events = []
+    bus = Module.new
+    bus.define_singleton_method(:emit) { |name, **payload| events << [name, payload] }
+    stub_const('Legion::Events', bus)
+    recorded = []
+    audit = Module.new
+    audit.define_singleton_method(:record) do |event_type:, principal_id:, action:, resource:, source:, detail:|
+      recorded << [event_type, principal_id, action, resource, source, detail]
+    end
+    stub_const('Legion::Audit', audit)
+
+    expect(stop(level: 1)).to include(success: true)
+    expect(resume).to include(success: true)
+    expect(stop(level: 1, target: global)).to include(success: true)
+    expect(resume(target: global)).to include(success: true)
+    expect(events.map(&:first)).to eq(%w[extinction.agent.escalated extinction.agent.deescalated extinction.level_1
+                                         extinction.escalated extinction.deescalated])
+    expect(events.first.last).to include(agent_id: agent, level: 1)
+    expect(events.last.last).not_to have_key(:agent_id)
+    expect(recorded.map { |row| row[2] }).to eq(%w[escalate deescalate escalate deescalate])
+    expect(recorded.first).to match(['lifecycle_transition', 'extinction', 'escalate', 'extinction/protocol', 'system',
+                                     hash_including(agent_id: agent, level: 1)])
+  end
+
+  it 'checks the stricter authority before requesting governance or recording an archive' do
+    expect(global).not_to receive(:governance_check)
+    expect(global).not_to receive(:archive_agent)
+    expect(global.full_termination(agent_id: agent, authority: :governance_council, reason: 'test'))
+      .to include(success: false, reason: :insufficient_authority, required: :physical_keyholders)
+  end
+
+  it 'honors the Social governance decision before writing a termination archive' do
+    governance = Class.new do
+      def validate_action(layer:, action:, **)
+        raise ArgumentError unless layer == :human_deliberation && action == 'extinction_escalate_4'
+
+        { allowed: false, reason: :requires_human_approval }
+      end
+    end
+    stub_const('Legion::Extensions::Agentic::Social::Governance::Client', governance)
+    expect(global).not_to receive(:archive_agent)
+    expect(global.full_termination(agent_id: agent, authority: :physical_keyholders, reason: 'test'))
+      .to eq(success: false, reason: :governance_blocked, details: :requires_human_approval)
   end
 
   it 'reports storage errors without exposing private database details' do
@@ -247,10 +337,10 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
 
   it 'neither writes nor invokes side effects when consulting the policy' do
     expect(described_class.prepare!).to be(true)
-    expect(db[:extinction_transitions].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
     expect(described_class.status(agent_id: agent)).to include(available: true, level: 0, reason: :normal)
     %i[mesh reason pursue learn read].each { |event| expect(allowed?(capability: event)).to be(true) }
-    expect(db[:extinction_transitions].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
   end
 
   it 'rejects missing scopes, ambiguous identities and unknown capabilities' do
@@ -277,8 +367,8 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       expect(global.full_termination(agent_id: id, authority: :physical_keyholders, reason: 'test')).to eq(rejected)
       expect(Legion::Extensions::Extinction::Runners::Extinction.extinction_status(agent_id: id)).to eq(rejected)
     end
-    expect(db[:extinction_transitions].count).to eq(0)
-    expect(db[:extinction_archives].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(0)
   end
 
   it 'uses the effective policy of each requested agent for durable archives' do
@@ -288,14 +378,14 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(global.archive_agent(agent_id: agent, reason: 'named')[:archive]).to include(agent_id: agent, level: 2)
     expect(global.archive_agent(agent_id: alternate, reason: 'other')[:archive]).to include(agent_id: alternate, level: 1)
     expect(client.archive_agent(agent_id: alternate, reason: 'other')).to eq(success: false, reason: :scope_mismatch)
-    expect(db[:extinction_archives].count).to eq(3)
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(3)
   end
 
   it 'refuses to report a durable archive after a disconnect between the policy read and the write' do
     allow(local).to receive(:connected?).and_return(true, false)
     expect(client).not_to receive(:record_audit)
     expect(client.archive_agent(reason: 'disconnect')).to eq(success: false, reason: :storage_unavailable)
-    expect(db[:extinction_archives].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(0)
   end
 
   it 'keeps an isolated offline simulation away from effects and the durable decision' do
@@ -312,10 +402,10 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(client.archive_agent(reason: 'offline')).to eq(unavailable)
     expect(global.archive_agent(agent_id: agent, reason: 'offline')).to eq(unavailable)
     expect(Legion::Extensions::Extinction::Runners::Extinction.archive_agent(agent_id: agent, reason: 'offline')).to eq(unavailable)
-    expect(db[:extinction_archives].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(0)
     allow(local).to receive(:connected?).and_return(true)
     expect(global.extinction_status).to include(success: false)
-    expect(db[:extinction_transitions].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
   end
 
   it 'refuses the standalone fallback in a host without Data Local' do
@@ -352,7 +442,8 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       TrueClass :active
       Integer :revision
     end
-    rows = db[:extinction_state]
+    require 'legion/extensions/agentic/defense/extinction/local_models/state'
+    rows = Legion::Data::Model::Local::Extinction::State.on(database: db)
     rows.insert(id: 1, current_level: 0, active: false, revision: 2)
     first = revision
     rows.update(revision: 4)
@@ -364,6 +455,18 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(allowed?(capability: :read)).to be(false)
   end
 
+  it 'denies a missing Defense table after its migrations ran' do
+    db.create_table(:schema_migrations_extinction) { String :filename }
+    expect(allowed?(capability: :reason)).to be(false)
+  end
+
+  it 'denies a persisted Defense installation when its optional model is unavailable' do
+    db.create_table(:extinction_state) { primary_key :id }
+    stub_const('Legion::Extensions::Extinction::Helpers::ProtocolStore::DEFENSE_MODEL', 'uninstalled/defense/model')
+    expect(described_class.status(agent_id: agent)).to include(available: false, reason: :unavailable)
+    expect(allowed?(capability: :read)).to be(false)
+  end
+
   it 'uses an earlier Defense schema’s history until its revision counter is installed' do
     db.create_table(:extinction_state) do
       primary_key :id
@@ -372,7 +475,8 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       String :history
       DateTime :updated_at
     end
-    rows = db[:extinction_state]
+    require 'legion/extensions/agentic/defense/extinction/local_models/state'
+    rows = Legion::Data::Model::Local::Extinction::State.on(database: db)
     rows.insert(id: 1, current_level: 0, active: false, history: '[]')
     first = revision
     rows.update(history: '[{"level":2},{"level":0}]')
@@ -403,7 +507,7 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
   it 'honors the stricter of installation and agent protocols with independent release' do
     expect(stop(level: 2, target: global)).to include(success: true)
     expect(stop(level: 3, authority: :council_plus_executive)).to include(success: true)
-    archive = Legion::JSON.load(db[:extinction_archives].get(:snapshot))
+    archive = Legion::JSON.load(Legion::Data::Model::Local::Extinction::Archive.on(database: db).get(:snapshot))
     expect(archive).to include(level: 3)
     expect(archive).not_to have_key(:agent_id)
     expect(allowed?(capability: :read)).to be(false)
@@ -421,7 +525,7 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(stop(level: 3)).to include(success: false, reason: :insufficient_authority)
     expect(stop(level: 4, authority: :physical_keyholders)).to include(success: false, reason: :installation_only)
     expect(client.full_termination(authority: :physical_keyholders, reason: 'test')).to eq(success: false, reason: :installation_only)
-    expect(db[:extinction_transitions].count).to eq(0)
+    expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
   end
 
   context 'when the installation reaches irreversible containment' do
@@ -443,6 +547,23 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       global.full_termination(agent_id: agent, authority: :physical_keyholders, reason: 'test')
     end
 
+    it 'refuses to escalate on a different live database from the archived installation' do
+      other = Sequel.sqlite
+      allow(global).to receive(:archive_agent).and_wrap_original do |original, **args|
+        original.call(**args).tap do
+          allow(local).to receive(:connection).and_return(other)
+          expect(described_class.prepare!).to be(true)
+        end
+      end
+      expect(global).not_to receive(:enforce_escalation_effects)
+      expect(terminate_installation).to eq(success: false, reason: :storage_unavailable)
+      expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(1)
+      expect(Legion::Data::Model::Local::Extinction::Archive.on(database: other).count).to eq(0)
+      expect(Legion::Data::Model::Local::Extinction::Transition.on(database: other).count).to eq(0)
+    ensure
+      other&.disconnect
+    end
+
     [false, true].each do |connected|
       it "stops if Data Local changes from connected=#{connected} after the archive" do
         allow(local).to receive(:connected?).and_return(connected)
@@ -452,8 +573,8 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
         expect(global).not_to receive(:enforce_escalation_effects)
         result = global.full_termination(agent_id: connected ? agent : nil, authority: :physical_keyholders, reason: 'test')
         expect(result).to eq(success: false, reason: :storage_unavailable)
-        expect(db[:extinction_transitions].count).to eq(0)
-        expect(db[:extinction_archives].count).to eq(connected ? 1 : 0)
+        expect(Legion::Data::Model::Local::Extinction::Transition.on(database: db).count).to eq(0)
+        expect(Legion::Data::Model::Local::Extinction::Archive.on(database: db).count).to eq(connected ? 1 : 0)
       end
     end
 
@@ -536,7 +657,7 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(resume).to include(success: false, reason: :storage_unavailable)
     expect(allowed?(capability: :mesh)).to be(false)
     db.run('PRAGMA query_only = OFF')
-    db[:extinction_transitions].update(current_level: 'not-a-number')
+    Legion::Data::Model::Local::Extinction::Transition.on(database: db).update(current_level: 'not-a-number')
     expect(allowed?(capability: :read)).to be(false)
     expect(resume).to include(success: false, reason: :storage_unavailable)
     expect(allowed?(capability: :reason, id: alternate)).to be(true)
@@ -565,7 +686,8 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       Integer :current_level
       TrueClass :active
     end
-    rows = db[:extinction_state]
+    require 'legion/extensions/agentic/defense/extinction/local_models/state'
+    rows = Legion::Data::Model::Local::Extinction::State.on(database: db)
     rows.insert(id: 1, current_level: 2, active: true)
     expect(allowed?(capability: :learn)).to be(false)
     expect(allowed?(capability: :read)).to be(true)

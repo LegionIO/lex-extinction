@@ -39,8 +39,8 @@ module Legion
           def capture_state_snapshot
             # Mesh and Privatecore are optional extensions supplied by the host.
             snapshot = {}
-            snapshot[:mesh_connected] = true if defined?(Legion::Extensions::Mesh)
-            snapshot[:privatecore_active] = true if defined?(Legion::Extensions::Privatecore)
+            snapshot[:mesh_connected] = true if defined?(Legion::Extensions::Mesh::Runners::Mesh)
+            snapshot[:privatecore_active] = true if defined?(Legion::Extensions::Privatecore::Runners::Privatecore)
             snapshot
           end
         end

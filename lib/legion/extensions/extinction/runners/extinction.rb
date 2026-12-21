@@ -23,8 +23,11 @@ module Legion
             # them in response to a transition addressed to just one agent.
             return { success: false, reason: :installation_only } if !agent_id.nil? && level == 4
 
-            configuration = Legion::Extensions::Extinction.default_settings.merge(settings)
-            return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Settings.valid_archive?(policy: configuration)
+            archive = settings[:archive_on_escalate]
+            from_level = settings[:archive_from_level]
+            unless Legion::Extensions::Extinction::Helpers::Levels.valid_archive?(enabled: archive, from_level: from_level)
+              return { success: false, reason: :invalid_settings }
+            end
 
             result = protocol_state(agent_id: agent_id).escalate(level: level, authority: authority, reason: reason,
                                                                  expected_simulation: expected_simulation)
@@ -37,9 +40,7 @@ module Legion
             emit_escalation_event(level: level, authority: authority, reason: reason, agent_id: agent_id)
             record_audit(action: :escalate, details: { level: level, authority: authority, reason: reason, agent_id: agent_id }.compact)
 
-            if configuration[:archive_on_escalate] && level >= configuration[:archive_from_level]
-              archive_agent(agent_id: agent_id || 'self', reason: "auto-archive at level #{level}", metadata: { triggered_by: :escalate })
-            end
+            archive_agent(agent_id: agent_id, reason: "auto-archive at level #{level}", metadata: { triggered_by: :escalate }) if archive && level >= from_level
 
             result
           rescue Sequel::Error, IOError => e
@@ -71,7 +72,7 @@ module Legion
             return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
 
             state = protocol_state(agent_id: agent_id).to_h
-            level_info = Legion::Extensions::Extinction::Helpers::Levels.level_info(state[:current_level])
+            level_info = Legion::Extensions::Extinction::Helpers::Levels.level_info(level: state[:current_level])
             { success: true, state: state, level_info: level_info }
           rescue Sequel::Error, IOError => e
             error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Containment store unavailable')
@@ -82,8 +83,8 @@ module Legion
           def monitor_protocol(agent_id: nil, **)
             return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
 
-            threshold_hours = Legion::Extensions::Extinction.default_settings.merge(settings)[:stale_threshold_hours]
-            return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Settings.valid_duration?(value: threshold_hours)
+            threshold_hours = settings[:stale_threshold_hours]
+            return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Helpers::Levels.valid_duration?(value: threshold_hours)
 
             state = protocol_state(agent_id: agent_id).to_h
             last_change = state[:last_change]
@@ -117,8 +118,9 @@ module Legion
                     else
                       Legion::Extensions::Extinction::Helpers::ProtocolStore.new(agent_id: agent_id).effective_policy.fetch(:level)
                     end
-            record = archiver.archive(agent_id: agent_id, reason: reason, metadata: metadata,
-                                      current_level: level, persist: !simulated)
+            record = Legion::Extensions::Extinction::Helpers::Archiver.new.archive(
+              agent_id: agent_id, reason: reason, metadata: metadata, current_level: level, persist: !simulated
+            )
             return { success: true, simulated: true, archive: record } if simulated
 
             record_audit(action: :archive, details: { agent_id: agent_id, reason: reason })
@@ -132,12 +134,17 @@ module Legion
           def full_termination(agent_id:, authority:, reason:, **)
             return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
 
+            required = Legion::Extensions::Extinction::Helpers::Levels.required_authority(level: 4)
+            return { success: false, reason: :insufficient_authority, required: required, provided: authority } unless authority == required
+
             gate = governance_check(authority: authority)
             return gate unless gate[:success]
 
+            connection = local_data_connection if local_data_connected?
             archive_result = archive_agent(agent_id: agent_id, reason: reason,
                                            metadata: { termination: true, authority: authority })
             return archive_result unless archive_result[:success]
+            return { success: false, reason: :storage_unavailable } if connection && !connection.equal?(local_data_connection)
 
             escalate_result = escalate(level: 4, authority: authority, reason: reason, expected_simulation: archive_result[:simulated] == true)
             return escalate_result unless escalate_result[:success]
@@ -150,12 +157,6 @@ module Legion
 
             record_audit(action: :full_termination, details: { agent_id: agent_id, authority: authority, reason: reason })
             result.merge(erasure: :confirmed)
-          end
-
-          # Reset internal state for test isolation
-          def reset!(**)
-            @protocol_state = nil
-            @archiver = nil
           end
 
           private
@@ -184,10 +185,6 @@ module Legion
             @protocol_state ||= Legion::Extensions::Extinction::Helpers::ProtocolState.new
           end
 
-          def archiver
-            @archiver ||= Legion::Extensions::Extinction::Helpers::Archiver.new
-          end
-
           def enforce_escalation_effects(level)
             reason = "escalation to level #{level}"
             case level
@@ -202,7 +199,7 @@ module Legion
             when 3
               # Memory write lock depends on lex-privatecore responding to the extinction.level_3 event
               log.warn '[extinction] memory lockdown: locking all memory writes'
-              log.warn '[extinction] notifying privatecore of memory lockdown' if defined?(Legion::Extensions::Privatecore)
+              log.warn '[extinction] notifying privatecore of memory lockdown' if defined?(Legion::Extensions::Privatecore::Runners::Privatecore)
               emit_level_event(level, reason)
             when 4
               log.warn '[extinction] irreversible level 4 containment recorded'
@@ -247,7 +244,7 @@ module Legion
           def emit_escalation_event(level:, authority:, reason:, agent_id:)
             payload = { level: level, authority: authority, reason: reason, agent_id: agent_id, at: Time.now.utc.iso8601 }.compact
             name = agent_id.nil? ? 'extinction.escalated' : 'extinction.agent.escalated'
-            Legion::Events.emit(name, payload) if defined?(Legion::Events)
+            Legion::Events.emit(name, **payload) if defined?(Legion::Events)
           rescue IOError, SystemCallError, Sequel::Error => e
             error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Containment escalation notification failed')
             handle_exception(error, level: :warn, operation: :emit_escalation_event, error_type: e.class.name)
@@ -256,7 +253,7 @@ module Legion
           def emit_deescalation_event(target_level:, authority:, reason:, agent_id:)
             payload = { target_level: target_level, authority: authority, reason: reason, agent_id: agent_id, at: Time.now.utc.iso8601 }.compact
             name = agent_id.nil? ? 'extinction.deescalated' : 'extinction.agent.deescalated'
-            Legion::Events.emit(name, payload) if defined?(Legion::Events)
+            Legion::Events.emit(name, **payload) if defined?(Legion::Events)
           rescue IOError, SystemCallError, Sequel::Error => e
             error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Containment de-escalation notification failed')
             handle_exception(error, level: :warn, operation: :emit_deescalation_event, error_type: e.class.name)
@@ -266,7 +263,7 @@ module Legion
             return unless defined?(Legion::Events)
 
             log.info "[extinction] emitting extinction.level_#{level} event"
-            Legion::Events.emit("extinction.level_#{level}", { level: level, reason: reason, at: Time.now.utc.iso8601 })
+            Legion::Events.emit("extinction.level_#{level}", level: level, reason: reason, at: Time.now.utc.iso8601)
           rescue IOError, SystemCallError, Sequel::Error => e
             error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Containment level notification failed')
             handle_exception(error, level: :error, operation: :emit_level_event, error_type: e.class.name)
@@ -274,21 +271,26 @@ module Legion
 
           # Governance and Audit are optional extensions installed by the host.
           def governance_check(authority:, level: 4)
-            configuration = Legion::Extensions::Extinction.default_settings.merge(settings)
-            return { success: false, reason: :invalid_settings } unless Legion::Extensions::Extinction::Settings.valid_termination?(policy: configuration)
+            required = settings[:governance_required]
+            archive_valid = Legion::Extensions::Extinction::Helpers::Levels.valid_archive?(
+              enabled: settings[:archive_on_escalate], from_level: settings[:archive_from_level]
+            )
+            history_valid = Legion::Extensions::Extinction::Helpers::Levels.valid_history?(limit: settings[:max_history])
+            return { success: false, reason: :invalid_settings } unless [true, false].include?(required) && archive_valid && history_valid
 
-            return { success: true } unless configuration[:governance_required]
+            return { success: true } unless required
             return { success: true } unless defined?(Legion::Extensions::Agentic::Social::Governance)
+            return { success: false, reason: :governance_unavailable } unless defined?(Legion::Extensions::Agentic::Social::Governance::Client)
 
             log.info "[extinction] governance check: authority=#{authority} level=#{level}"
-            review = Legion::Extensions::Agentic::Social::Governance::Runners::Governance.validate_action(
-              action: "extinction_escalate_#{level}"
+            review = Legion::Extensions::Agentic::Social::Governance::Client.new.validate_action(
+              layer: :human_deliberation, action: "extinction_escalate_#{level}"
             )
 
-            if review[:allowed]
+            if review[:allowed] == true
               { success: true }
             else
-              { success: false, reason: :governance_blocked, details: review[:reasons] }
+              { success: false, reason: :governance_blocked, details: review[:reason] }
             end
           rescue IOError, SystemCallError, Sequel::Error => e
             error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Containment governance check failed')
@@ -297,13 +299,15 @@ module Legion
           end
 
           def record_audit(action:, details: {})
-            return unless defined?(Legion::Extensions::Audit::Runners::Audit)
+            return unless defined?(Legion::Audit)
 
-            Legion::Extensions::Audit::Runners::Audit.record(
-              entity_type: 'extinction',
-              entity_id:   'protocol',
-              action:      action,
-              details:     details
+            Legion::Audit.record(
+              event_type:   'lifecycle_transition',
+              principal_id: 'extinction',
+              action:       action.to_s,
+              resource:     'extinction/protocol',
+              source:       'system',
+              detail:       details
             )
           rescue IOError, SystemCallError, Sequel::Error => e
             error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Containment audit failed')

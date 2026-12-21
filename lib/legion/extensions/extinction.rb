@@ -8,12 +8,10 @@ require 'legion/extensions/extinction/helpers/protocol_state'
 require 'legion/extensions/extinction/helpers/archiver'
 require 'legion/extensions/extinction/runners/extinction'
 
-require 'legion/extensions/extinction/actors/protocol_monitor'
-
 module Legion
   module Extensions
     module Extinction
-      extend Legion::Extensions::Core if defined?(Legion::Extensions::Core)
+      extend Legion::Extensions::Core if Legion::Extensions.const_defined?(:Core, false)
 
       def self.transport_required? = false
       def self.skills_required? = false

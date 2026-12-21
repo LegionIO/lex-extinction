@@ -12,7 +12,7 @@ module Legion
           include Legion::Data::Helper
           include Legion::Settings::Helper
 
-          MAX_HISTORY = Legion::Extensions::Extinction::Settings::MAX_HISTORY
+          MAX_HISTORY = Legion::Extensions::Extinction::Helpers::Levels::MAX_HISTORY
 
           def initialize(agent_id: nil, **)
             @store = Legion::Extensions::Extinction::Helpers::ProtocolStore.new(agent_id: agent_id)
@@ -43,8 +43,8 @@ module Legion
             {
               current_level: level,
               simulated:     !@simulation.nil?,
-              level_name:    Legion::Extensions::Extinction::Helpers::Levels.level_info(level).fetch(:name),
-              reversible:    Legion::Extensions::Extinction::Helpers::Levels.reversible?(level),
+              level_name:    Legion::Extensions::Extinction::Helpers::Levels.level_info(level: level).fetch(:name),
+              reversible:    Legion::Extensions::Extinction::Helpers::Levels.reversible?(level: level),
               history_count: entries.size,
               last_change:   entries.last
             }
@@ -69,12 +69,10 @@ module Legion
           end
 
           def change(action:, level:, authority:, reason:, expected_simulation: nil)
-            return { success: false, reason: :invalid_level } unless Legion::Extensions::Extinction::Helpers::Levels.valid_level?(level)
+            return { success: false, reason: :invalid_level } unless Legion::Extensions::Extinction::Helpers::Levels.valid_level?(level: level)
 
-            # Standalone clients do not run the host's extension boot phase.
-            configuration = Legion::Extensions::Extinction.default_settings.merge(settings)
-            limit = configuration[:max_history]
-            unless Legion::Extensions::Extinction::Settings.valid_history?(limit: limit)
+            limit = settings[:max_history]
+            unless Legion::Extensions::Extinction::Helpers::Levels.valid_history?(limit: limit)
               raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable, 'invalid containment history limit'
             end
 
@@ -107,9 +105,9 @@ module Legion
           def rejection(action, level, previous, authority)
             return { success: false, reason: :invalid_escalation } if action == :escalate && level <= previous
             return { success: false, reason: :invalid_deescalation } if action == :deescalate && level >= previous
-            return { success: false, reason: :not_reversible } unless Legion::Extensions::Extinction::Helpers::Levels.reversible?(previous)
+            return { success: false, reason: :not_reversible } unless Legion::Extensions::Extinction::Helpers::Levels.reversible?(level: previous)
 
-            required = Legion::Extensions::Extinction::Helpers::Levels.required_authority([previous, level].max)
+            required = Legion::Extensions::Extinction::Helpers::Levels.required_authority(level: [previous, level].max)
             return if authority == required
 
             { success: false, reason: :insufficient_authority, required: required, provided: authority }

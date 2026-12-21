@@ -2,3 +2,4 @@ Gemfile.lock
 .rspec_status
 *.gem
 /tmp/
+/.ci-dependencies/

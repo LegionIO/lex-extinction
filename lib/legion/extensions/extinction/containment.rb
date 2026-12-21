@@ -11,6 +11,12 @@ module Legion
       # eraser is loaded or called by a permission check.
       module Containment
         extend Legion::Logging::Helper
+        extend Legion::Settings::Helper
+
+        # This entry point can be required before host extension discovery.
+        def self.segments(**)
+          [:extinction]
+        end
 
         def self.prepare!(**)
           Legion::Extensions::Extinction::Helpers::ProtocolStore.new.prepare!
@@ -26,7 +32,7 @@ module Legion
           end
 
           policy = Legion::Extensions::Extinction::Helpers::ProtocolStore.new(agent_id: agent_id).effective_policy
-          policy.merge(available: true, reason: Legion::Extensions::Extinction::Helpers::Levels.level_info(policy[:level]).fetch(:name))
+          policy.merge(available: true, reason: Legion::Extensions::Extinction::Helpers::Levels.level_info(level: policy[:level]).fetch(:name))
         rescue Sequel::Error, IOError => e
           error = Legion::Extensions::Extinction::Helpers::OperationError.new(exception: e, message: 'Containment status unavailable')
           handle_exception(error, level: :warn, operation: :check_extinction_status, error_type: e.class.name)
@@ -34,16 +40,10 @@ module Legion
         end
 
         def self.allowed?(agent_id:, capability:, **options)
-          # This read-only entry point also works before host registration.
-          configured = Legion::Extensions::Extinction.settings
-          return false unless configured.is_a?(Hash)
+          return false unless settings.is_a?(Hash)
 
-          defaults = Legion::Extensions::Extinction.default_settings[:blocked_at]
-          overrides = configured.fetch(:blocked_at, defaults)
-          return false unless overrides.is_a?(Hash)
-
-          levels = defaults.merge(overrides)
-          return false unless Legion::Extensions::Extinction::Settings.valid_blocks?(levels: levels)
+          levels = settings[:blocked_at]
+          return false unless Legion::Extensions::Extinction::Helpers::Levels.valid_blocks?(levels: levels)
 
           threshold = levels[capability]
           return false unless threshold
