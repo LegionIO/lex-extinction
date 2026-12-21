@@ -18,6 +18,7 @@
 
 ### Fixed
 - Use named local models for transitions, archives and the Defense singleton. Deny access if an existing Defense schema loses its table or model.
+- Check only the two Defense names through a connection-scoped SQLite catalog model. Honor mixed-case identifiers and deny ambiguous views, shadowed tables or a missing state table.
 - Verify the live columns of both protocol models during preparation. Register migrations on the first write without probing application tables on every write.
 - Keep installation archives separate from an agent called `self`. Reject an ignored archive write or a switch to another live database before level 4.
 - Send keyword event payloads and lifecycle audit records through the host. Check physical-keyholder authority and request human deliberation from the optional Social governance client before archiving a termination.

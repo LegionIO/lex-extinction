@@ -458,9 +458,57 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     expect(allowed?(capability: :read)).to be(false)
   end
 
-  it 'denies a missing Defense table after its migrations ran' do
-    db.create_table(:schema_migrations_extinction) { String :filename }
-    expect(allowed?(capability: :reason)).to be(false)
+  %i[schema_migrations_extinction SCHEMA_MIGRATIONS_Extinction].each do |marker|
+    it "denies a missing Defense table when the #{marker} migration marker exists" do
+      db.create_table(marker) { String :filename }
+      expect(allowed?(capability: :reason)).to be(false)
+    end
+  end
+
+  it 'matches only the two Defense names and leaves an absent Defense installation alone' do
+    db.create_table(:extinctionXstate) { primary_key :id }
+    db.create_table(:schema_migrations_extinction_backup) { String :filename }
+    expect(db).not_to receive(:tables)
+    expect(described_class.status(agent_id: agent)).to include(available: true, level: 0)
+  end
+
+  it 'enforces mixed-case Defense state and denies a temporary table masking that stop' do
+    db.create_table(:Extinction_STATE) do
+      primary_key :id
+      Integer :current_level
+      TrueClass :active
+    end
+    require 'legion/extensions/agentic/defense/extinction/local_models/state'
+    Legion::Data::Model::Local::Extinction::State.on(database: db).insert(id: 1, current_level: 2, active: true)
+    expect(described_class.status(agent_id: agent)).to include(available: true, level: 2)
+    expect(allowed?(capability: :learn)).to be(false)
+
+    db.create_table(:EXTINCTION_state, temp: true) do
+      primary_key :id
+      Integer :current_level
+      TrueClass :active
+    end
+    expect(described_class.status(agent_id: agent)).to include(available: false, reason: :unavailable)
+    expect(allowed?(capability: :read)).to be(false)
+  end
+
+  it 'denies a view in place of the Defense table even without a migration marker' do
+    db.create_view(:EXTINCTION_STATE, 'SELECT 1 AS id, 0 AS current_level, 0 AS active')
+    expect(described_class.status(agent_id: agent)).to include(available: false, reason: :unavailable)
+  end
+
+  it 'denies a temporary view using the migration marker name' do
+    db.run('CREATE TEMP VIEW Schema_Migrations_Extinction AS SELECT 1 AS filename')
+    expect(allowed?(capability: :read)).to be(false)
+  end
+
+  it 'does not accept an ordinary table posing as the schema catalog' do
+    db.create_table(:pragma_table_list) do
+      String :schema
+      String :name
+      String :type
+    end
+    expect(described_class.status(agent_id: agent)).to include(available: false, reason: :unavailable)
   end
 
   it 'denies a persisted Defense installation when its optional model is unavailable' do

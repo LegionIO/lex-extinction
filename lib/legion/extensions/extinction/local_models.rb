@@ -8,6 +8,7 @@ module Legion
     module Model
       module Local
         module Extinction
+          autoload :SchemaEntry, 'legion/extensions/extinction/local_models/schema_entry'
           autoload :Transition, 'legion/extensions/extinction/local_models/transition'
           autoload :Archive, 'legion/extensions/extinction/local_models/archive'
         end

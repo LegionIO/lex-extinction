@@ -19,7 +19,9 @@ gem 'lex-extinction'
 ```
 
 Use Ruby 3.4 or later with `legion-data` 1.11.12 or later and
-`legion-settings` 1.4.5 or later. Install `lex-agentic-defense` 0.1.13 or
+`legion-settings` 1.4.5 or later. The local gate uses SQLite's
+[`table_list` catalog](https://www.sqlite.org/pragma.html#pragma_table_list)
+from SQLite 3.37 or later. Install `lex-agentic-defense` 0.1.13 or
 later if this installation uses Defense or its database contains Defense state.
 
 ## Usage
@@ -75,8 +77,9 @@ the named agent's state, the installation-wide state, and the existing
 unrecognized capability, inconsistent state or unavailable database denies the check.
 The Defense model requires its table at load time. The gate checks SQLite schema
 metadata first because persisted decisions can outlive the process that registered
-the migrations. A missing Defense model or a missing table after a Defense
-migration also denies the check.
+the migrations. It looks up only the state and migration marker names.
+A missing Defense model, a missing table after a Defense migration, or a view
+or temporary table using either name denies the check.
 
 | Default starting level | Additional capabilities withheld from GAIA |
 |---|---|

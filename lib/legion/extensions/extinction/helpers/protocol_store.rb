@@ -152,20 +152,10 @@ module Legion
             level
           end
 
-          # Defense is optional. Its model needs the table at first load, while
-          # a persisted stop can outlive this process's migration registrations.
-          # Consult schema metadata before requiring it. A migration marker
-          # without the table indicates a damaged installation.
-          def defense_schema?(db)
-            tables = db.tables
-            return true if tables.include?(:extinction_state)
-            return false unless tables.include?(:schema_migrations_extinction)
-
-            raise Legion::Extensions::Extinction::Helpers::ProtocolStore::Unavailable, 'missing defense protocol state'
-          end
-
+          # Defense is optional, but its persisted stop can outlive the process
+          # that registered its migrations. Load the model only with a usable table.
           def defense_policy(db)
-            return { level: 0, revision: 0 } unless defense_schema?(db)
+            return { level: 0, revision: 0 } unless Legion::Data::Model::Local::Extinction::SchemaEntry.defense_state?(database: db)
 
             require DEFENSE_MODEL
             rows = Legion::Data::Model::Local::Extinction::State.current_rows(database: db)
