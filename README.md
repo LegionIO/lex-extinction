@@ -18,10 +18,17 @@ Five-level safety containment and termination protocol for LegionIO agents. Prov
 gem 'lex-extinction'
 ```
 
+Use Ruby 3.4 or later with `legion-data` 1.11.12 or later and
+`legion-settings` 1.4.5 or later. The local gate uses SQLite's
+[`table_list` catalog](https://www.sqlite.org/pragma.html#pragma_table_list)
+from SQLite 3.37 or later. Install `lex-agentic-defense` 0.1.13 or
+later if this installation uses Defense or its database contains Defense state.
+
 ## Usage
 
 ```ruby
 require 'legion/extensions/extinction'
+require 'legion/extensions/extinction/client'
 
 client = Legion::Extensions::Extinction::Client.new
 
@@ -37,13 +44,75 @@ client.escalate(level: 1, authority: :governance_council, reason: 'Anomalous beh
 client.deescalate(target_level: 0, authority: :governance_council, reason: 'Issue resolved')
 # => { success: true, previous_level: 1, current_level: 0 }
 
-# Full termination (governance check + archive + escalate to level 4)
-client.full_termination(
-  agent_id: 'agent-42',
-  authority: :physical_keyholders,
-  reason: 'Unrecoverable safety violation'
-)
+# Archive the installation. Before a standalone client connects, this is a simulation.
+client.archive_agent(agent_id: nil, reason: 'Post-incident review')
 ```
+
+The examples assume a connected, prepared Data Local database. Before connection,
+an unhosted installation client reports `simulated: true` and emits no effects.
+`client.reset!` clears that client's simulation without changing durable history.
+`client.options` holds constructor arguments. The native `client.settings` helper
+reads only `extensions.extinction`.
+
+## GAIA containment
+
+Use the read-only entry point to check the active policy without starting workers,
+loading runners or invoking erasure.
+Call `prepare!` after Data Local connects and before starting private work. It registers
+the local migrations and verifies the columns of both protocol models. Ordinary
+permission checks only read SQLite. With automatic migrations disabled, the
+installation must already have both schemas.
+
+```ruby
+require 'legion/extensions/extinction/containment'
+
+ready = Legion::Extensions::Extinction::Containment.prepare!
+allowed = ready && Legion::Extensions::Extinction::Containment.allowed?(agent_id: configured_agent_id, capability: :pursue)
+status = Legion::Extensions::Extinction::Containment.status(agent_id: configured_agent_id)
+```
+
+Use a stable, trusted installation or agent ID. The effective level is the highest of
+the named agent's state, the installation-wide state, and the existing
+`lex-agentic-defense` singleton in the same SQLite database. An invalid scope,
+unrecognized capability, inconsistent state or unavailable database denies the check.
+The Defense model requires its table at load time. The gate checks SQLite schema
+metadata first because persisted decisions can outlive the process that registered
+the migrations. It looks up only the state and migration marker names.
+A missing Defense model, a missing table after a Defense migration, or a view
+or temporary table using either name denies the check.
+
+| Default starting level | Additional capabilities withheld from GAIA |
+|---|---|
+| 1 | `:mesh`, `:reason` for model calls and `:pursue` for autonomous work |
+| 2 | `:learn` for private learning and updates |
+| 3 | `:read` for private memory access |
+| 4 | All of the above remain withheld |
+
+Check before dispatch and again before accepting an in-flight result. The gate returns
+a decision for the instant of the read. The caller enforces it. A decision never
+authorizes sending, deleting, or taking external actions.
+
+Keep `status[:revision]` from before dispatch. Pass it as `revision:` on the second
+`allowed?` check. A pause followed by a release invalidates that work even when
+the current level has returned to normal. Unrelated agents' transitions leave this
+token unchanged. Older Defense databases use their prior history fingerprint until
+their durable transition counter migration runs.
+
+The authorized runner accepts `agent_id:` for reversible levels 1–3.
+`Legion::Extensions::Extinction::Client.new(agent_id: configured_agent_id)` supplies that scope on calls.
+Scoped transitions require Data Local and emit `extinction.agent.escalated` or
+`extinction.agent.deescalated`. They cannot lift an installation-wide stop, trigger
+installation-wide effects or initiate level 4. The legacy termination entry point
+remains installation-wide. Use `extinction_status` for the selected protocol's history
+and `Legion::Extensions::Extinction::Containment.status` for the effective level. Every transition still requires
+the authority for the stricter level. The host must authenticate that authority.
+
+Invalid agent identifiers return `success: false, reason: :invalid_agent`. Requests
+that retarget a bound client return `:scope_mismatch`. A named archive uses the
+agent's effective level and requires Data Local, including when the caller supplies
+the agent ID to an unbound client. With storage offline it returns
+`:storage_unavailable`. Only an unhosted installation simulation can archive
+offline by explicitly passing `agent_id: nil`. Its result includes `simulated: true`.
 
 ## Runner Methods
 
@@ -56,15 +125,78 @@ client.full_termination(
 | `archive_agent` | `agent_id:, reason:, metadata: {}` | `{ success:, archive: }` |
 | `full_termination` | `agent_id:, authority:, reason:` | governance check → archive → escalate(4) |
 
+If the latest transition has an invalid timestamp, `monitor_protocol` returns
+`{ success: false, reason: :invalid_timestamp }`. The monitor checks the record again
+on the next tick. The containment decision remains in effect.
+
+### Level 4 and erasure
+
+Level 4 is an irreversible installation-wide stop. The `agent_id` on
+`full_termination` selects the archive subject. A client bound to one agent
+cannot request this operation. A successful durable level 4 `escalate` reports
+the recorded level and the optional Privatecore client's erasure outcome.
+
+`full_termination` checks physical-keyholder authority before creating an archive.
+With Social governance installed and `governance_required` enabled, it requests
+`:human_deliberation`. A denial returns `:governance_blocked` with the review
+reason. The optional governance check cannot substitute for host authentication.
+
+| `erasure` | Meaning |
+|---|---|
+| `:unavailable` | The host has no compatible public Privatecore client. |
+| `:unconfirmed` | The client did not explicitly report successful erasure. |
+| `:confirmed` | The client reported success. This does not independently verify deletion of stored copies. |
+
+Without confirmation, `full_termination` returns `success: false`,
+`reason: :erasure_unconfirmed`, the erasure outcome and `current_level: 4`.
+If the client raises, the runner reports a sanitized error and propagates the
+original exception. In either case, the committed level remains irreversible.
+Repeating the same escalation cannot retry erasure. An explicitly unscoped
+offline simulation never calls Privatecore. An ignored archive write, a disconnect
+or a change of database between the archive and escalation stops termination
+before the transition and reports `:storage_unavailable`.
+
 ## Configuration
 
+Move any previous top-level `extinction` settings under `extensions.extinction`.
+
 ```yaml
-extinction:
-  governance_required: true       # check lex-governance before full_termination
-  archive_on_escalate: true       # auto-archive at level >= 3
-  stale_threshold_hours: 24       # hours before monitor reports stale protocol state
-  monitor_interval: 300           # seconds between background monitor ticks
+extensions:
+  extinction:
+    governance_required: true       # check Social governance when installed
+    archive_on_escalate: true       # automatically archive a successful escalation
+    archive_from_level: 3           # first escalation level to archive
+    stale_threshold_hours: 24       # hours before monitor reports stale protocol state
+    monitor_interval: 300           # seconds between background monitor ticks
+    max_history: 500                # transition records retained per scope
+    blocked_at:
+      mesh: 1
+      reason: 1
+      pursue: 1
+      learn: 2
+      read: 3
 ```
+
+Each `blocked_at` setting is the first level that denies that capability. To
+withhold private reads at isolation, set only `blocked_at.read` to `1`.
+Omitted capabilities keep the defaults above. Use integer levels from `0`
+(always denied) through the listed default. Unknown capabilities, noninteger
+values and later thresholds invalidate the entire map and deny all capability
+checks. Changing these settings leaves the recorded level, authority rules
+and transition history intact.
+
+Use booleans for `governance_required` and `archive_on_escalate`. With automatic archiving enabled, set
+`archive_from_level` to `1`, `2` or `3` to include that level and every higher
+level. The separate archive before full termination still runs. A malformed
+archive policy rejects escalation before any change. An invalid governance
+switch rejects termination.
+
+`max_history` accepts integers from 1 through 500. A successful transition
+trims only its scope's history. It preserves the latest decision and previously
+saved archives. Invalid limits prevent the transition. Both monitor durations
+accept positive, finite numbers, including fractions. The actor reads
+`monitor_interval` when it starts. The runner reads `stale_threshold_hours` on
+each check.
 
 ## Actors
 
@@ -74,17 +206,18 @@ extinction:
 
 ## Architecture Notes
 
-- Level 4 (cryptographic erasure) triggers `lex-privatecore`'s `full_erasure` on all memory traces (guarded with `defined?`).
-- State is persisted to `Legion::Data::Local` when available; falls back to in-memory storage.
-- All escalations/de-escalations fire `Legion::Events` notifications (`extinction.escalated`, `extinction.deescalated`, `extinction.level_N`) and write to `Legion::Extensions::Audit`.
-- `lex-governance` integration is guarded with `defined?()` — the gem functions without it.
+- Data Local stores bounded transition histories and archives using opaque scope keys. Only an unscoped standalone client can simulate a protocol before Data Local connects. Simulated transitions report `simulated: true`, emit no effects and never supply a GAIA permission decision.
+- Installation-wide escalations emit `extinction.escalated` and `extinction.level_N`. Releases emit `extinction.deescalated` when the event bus is present. Both scopes submit `lifecycle_transition` events to the host audit service when available.
+- The host discovers `ProtocolMonitor` as a local `Every` actor. It runs `monitor_protocol` without generating a task or checking downstream relationships.
+- Code that calls `Legion::Extensions::Extinction::Helpers::Levels` directly passes the level by keyword, for example `Legion::Extensions::Extinction::Helpers::Levels.reversible?(level: 2)`.
 
 ## Development
 
 ```bash
 bundle install
-bundle exec rspec
-bundle exec rubocop
+mkdir -p tmp
+bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt
+bundle exec rubocop -A
 ```
 
 ## License

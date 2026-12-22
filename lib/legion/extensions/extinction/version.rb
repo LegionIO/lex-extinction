@@ -3,7 +3,7 @@
 module Legion
   module Extensions
     module Extinction
-      VERSION = '0.2.12'
+      VERSION = '0.2.14'
     end
   end
 end

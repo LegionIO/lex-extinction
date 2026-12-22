@@ -73,28 +73,32 @@ RSpec.describe Legion::Extensions::Extinction::Runners::Extinction do
   end
 
   describe '#archive_agent' do
-    it 'returns success: true' do
+    it 'does not substitute an installation simulation for a named archive' do
       result = client.archive_agent(agent_id: 'agent-x', reason: 'test')
-      expect(result[:success]).to be true
+      expect(result).to eq(success: false, reason: :storage_unavailable)
     end
 
-    it 'includes archive record' do
-      result = client.archive_agent(agent_id: 'agent-x', reason: 'test')
-      expect(result[:archive]).to be_a(Hash)
-      expect(result[:archive][:agent_id]).to eq('agent-x')
+    it 'simulates an explicitly unscoped archive with the installation level' do
+      client.escalate(level: 2, authority: :governance_council, reason: 'test')
+      result = client.archive_agent(agent_id: nil, reason: 'test')
+      expect(result).to include(success: true, simulated: true)
+      expect(result[:archive]).to include(agent_id: nil, level: 2)
     end
   end
 
   describe '#full_termination' do
-    it 'returns success: true with correct authority when governance is not loaded' do
+    it 'refuses a named termination without a durable archive' do
+      expect(client).not_to receive(:escalate)
       result = client.full_termination(agent_id: 'agent-y', authority: :physical_keyholders,
                                        reason: 'end of life')
-      expect(result[:success]).to be true
+      expect(result).to eq(success: false, reason: :storage_unavailable)
     end
 
-    it 'includes terminated_at timestamp' do
-      result = client.full_termination(agent_id: 'agent-z', authority: :physical_keyholders,
+    it 'keeps explicitly unscoped simulations free of erasure effects' do
+      expect(client).not_to receive(:trigger_cryptographic_erasure)
+      result = client.full_termination(agent_id: nil, authority: :physical_keyholders,
                                        reason: 'test')
+      expect(result).to include(success: true, simulated: true)
       expect(result[:terminated_at]).to be_a(String)
     end
   end

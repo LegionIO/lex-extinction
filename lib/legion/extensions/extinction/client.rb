@@ -1,49 +1,76 @@
 # frozen_string_literal: true
 
-require_relative 'runners/extinction'
+require 'legion/extensions/extinction/runners/extinction'
 
 module Legion
   module Extensions
     module Extinction
       class Client
-        # The runner module uses `extend self` which creates both module functions
-        # (for the runner framework) and instance methods (copied by this include).
-        # Instance variables (@protocol_state, @archiver) resolve per-Client instance,
-        # giving each client its own isolated protocol state.
-        include Runners::Extinction
+        include Legion::Extensions::Extinction::Runners::Extinction
+
+        attr_reader :options
 
         def initialize(**opts)
-          @opts = opts
+          opts[:agent_id] = opts[:agent_id].dup.freeze if opts[:agent_id].is_a?(String)
+          @options = opts.freeze
         end
 
-        def settings
-          { options: @opts }
+        def segments(**)
+          [:extinction]
         end
 
-        # Override runner methods so that per-instance @opts (e.g. timeout:)
-        # are threaded through as defaults on every call.
-        def escalate(**)
-          super(**@opts, **)
+        # Only a client can discard its own in-memory simulation.
+        def reset!(**)
+          @protocol_state = nil
         end
 
-        def deescalate(**)
-          super(**@opts, **)
+        # Ordinary options are defaults. A client bound to one agent cannot be
+        # retargeted to another agent or to the installation by a later payload.
+        def escalate(**kwargs)
+          return scope_error if mismatched?(kwargs)
+
+          super(**options, **kwargs)
         end
 
-        def extinction_status(**)
-          super(**@opts, **)
+        def deescalate(**kwargs)
+          return scope_error if mismatched?(kwargs)
+
+          super(**options, **kwargs)
         end
 
-        def monitor_protocol(**)
-          super(**@opts, **)
+        def extinction_status(**kwargs)
+          return scope_error if mismatched?(kwargs)
+
+          super(**options, **kwargs)
         end
 
-        def archive_agent(**)
-          super(**@opts, **)
+        def monitor_protocol(**kwargs)
+          return scope_error if mismatched?(kwargs)
+
+          super(**options, **kwargs)
+        end
+
+        def archive_agent(**kwargs)
+          return scope_error if mismatched?(kwargs)
+
+          super(**options, **kwargs)
         end
 
         def full_termination(**)
-          super(**@opts, **)
+          return { success: false, reason: :invalid_agent } if invalid_agent?(options[:agent_id])
+          return { success: false, reason: :installation_only } unless options[:agent_id].nil?
+
+          super(**options, **)
+        end
+
+        private
+
+        def mismatched?(kwargs)
+          !options[:agent_id].nil? && kwargs.key?(:agent_id) && kwargs[:agent_id] != options[:agent_id]
+        end
+
+        def scope_error
+          { success: false, reason: :scope_mismatch }
         end
       end
     end

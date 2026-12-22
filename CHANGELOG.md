@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.2.14] - 2026-12-18
+
+### Dependencies
+- Require `legion-logging` 1.5.0 or later for native exception reporting in standalone and hosted use.
+- Require `legion-data` 1.11.12 for connection-scoped local models and `legion-settings` 1.4.5 for registered defaults. Install `lex-agentic-defense` 0.1.13 or later when the local database contains Defense state.
+
+### Changed
+- Read extension settings from the native helper after registering defaults once. Use `client.options` for constructor arguments and `client.reset!` for standalone simulation cleanup. The runner exposes only the six protocol operations.
+- Pass `level:` to the level lookup helpers. The existing runner operation keywords are unchanged.
+
+### Added
+- Give GAIA a read-only capability check for learning, provider calls, goal work, mesh traffic and private memory access. Honor both installation-wide stops and the existing Defense protocol.
+- Support agent-scoped reversible transitions and persist them in Data Local across restarts. Isolate their notifications from installation-wide side effects.
+- Invalidate model results across a pause and release, even after bounded history compaction.
+- Let operators withhold GAIA capabilities earlier through `extensions.extinction.blocked_at` and start automatic archives earlier with `archive_from_level`. Existing protection levels remain the latest allowed thresholds.
+
+### Fixed
+- Use named local models for transitions, archives and the Defense singleton. Deny access if an existing Defense schema loses its table or model.
+- Check only the two Defense names through a connection-scoped SQLite catalog model. Honor mixed-case identifiers and deny ambiguous views, shadowed tables or a missing state table.
+- Verify the live columns of both protocol models during preparation. Register migrations on the first write without probing application tables on every write.
+- Keep installation archives separate from an agent called `self`. Reject an ignored archive write or a switch to another live database before level 4.
+- Send keyword event payloads and lifecycle audit records through the host. Check physical-keyholder authority and request human deliberation from the optional Social governance client before archiving a termination.
+- Reject invalid agent IDs before storage access or governance checks. Require durable storage for named archives and preserve explicitly unscoped standalone simulations.
+- Report malformed transition timestamps without exposing the stored value or disrupting later monitor checks.
+- Distinguish irreversible level 4 containment from confirmed Privatecore erasure. Report unavailable or unconfirmed erasure, sanitize failure logs and propagate the original exception.
+- Schedule `ProtocolMonitor` through the standard `Every` runner selector so each tick checks protocol state without the legacy dispatch warning.
+- Use the SQLite connection and registered migrations for protocol records and archives. Earlier calls to missing key-value methods could lose containment across restarts.
+- Check the latest durable level inside each transition transaction. Reject invalid state and withhold private capabilities when storage is unavailable.
+- Load extension defaults from `extensions.extinction` and report operational failures without including private request or database text. Move any prior top-level settings to this namespace.
+- Read the same extension settings from standalone clients and the host monitor. Propagate programming errors from host notifications.
+- Mark offline simulations explicitly and withhold their side effects. A loaded host cannot fall back to simulation after a database failure.
+- Validate capability thresholds, archive and governance switches, transition history limits and monitor durations before using them. Preserve the stored decisions and archives when the policy changes.
+
+## [0.2.13] - 2026-08-03
+### Changed
+- **Exception visibility (never swallow):** 1 exception-swallowing `log.debug` in `protocol_monitor` interval-setting lookup raised to `warn`.
+
 ## [0.2.12] - 2026-06-01
 ### Fixed
 - Archiver no longer hardcodes `current_protocol_level` to 0; runner passes actual protocol state level

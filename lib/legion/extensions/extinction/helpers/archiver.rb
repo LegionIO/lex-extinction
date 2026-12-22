@@ -1,15 +1,20 @@
 # frozen_string_literal: true
 
+require 'time'
+require 'legion/extensions/extinction/helpers/protocol_store'
+
 module Legion
   module Extensions
     module Extinction
       module Helpers
         class Archiver
-          def initialize
+          include Legion::Data::Helper
+
+          def initialize(**)
             @archives = []
           end
 
-          def archive(agent_id:, reason:, metadata: {}, current_level: 0)
+          def archive(agent_id:, reason:, metadata: {}, current_level: 0, persist: local_data_connected?, **)
             record = {
               agent_id:       agent_id,
               reason:         reason,
@@ -19,40 +24,24 @@ module Legion
               state_snapshot: capture_state_snapshot
             }
 
-            persist_archive(record)
+            # A durable snapshot must fail if the database disappeared after the policy read.
+            Legion::Extensions::Extinction::Helpers::ProtocolStore.new(agent_id: agent_id).archive!(record: record) if persist
+            @archives << record
             record
           end
 
-          def all_archives
+          def all_archives(**)
             @archives.dup
           end
 
           private
 
           def capture_state_snapshot
+            # Mesh and Privatecore are optional extensions supplied by the host.
             snapshot = {}
-            snapshot[:mesh_connected] = true if defined?(Legion::Extensions::Mesh)
-            snapshot[:privatecore_active] = true if defined?(Legion::Extensions::Privatecore)
+            snapshot[:mesh_connected] = true if defined?(Legion::Extensions::Mesh::Runners::Mesh)
+            snapshot[:privatecore_active] = true if defined?(Legion::Extensions::Privatecore::Runners::Privatecore)
             snapshot
-          end
-
-          def persist_archive(record)
-            if defined?(Legion::Data::Local)
-              key = "extinction:archive:#{record[:agent_id]}:#{record[:archived_at]}"
-              Legion::Data::Local.set(key, record)
-            end
-            @archives << record
-          rescue StandardError => e
-            log.warn "[extinction] archive persist failed: #{e.message}"
-            @archives << record
-          end
-
-          def log
-            return Legion::Logging if defined?(Legion::Logging)
-
-            @log ||= Object.new.tap do |nl|
-              %i[debug info warn error fatal].each { |m| nl.define_singleton_method(m) { |*| nil } }
-            end
           end
         end
       end
