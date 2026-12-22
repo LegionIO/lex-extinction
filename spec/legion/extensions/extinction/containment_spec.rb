@@ -54,6 +54,31 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     target.deescalate(target_level: 0, authority: authority, reason: 'reviewed')
   end
 
+  it 'distinguishes a permitted read, a blocked level and a stale revision in the GAIA gate' do
+    messages = []
+    allow(described_class.log).to receive(:debug) { |&message| messages << message.call }
+    original = revision
+    expect(allowed?(capability: :read)).to be(true)
+    expect(stop(level: 2)).to include(success: true)
+    expect(allowed?(capability: :learn)).to be(false)
+    expect(described_class.allowed?(agent_id: agent, capability: :read, revision: original)).to be(false)
+    expect(messages).to include(a_string_including('capability=read decision=allow reason=permitted'),
+                                a_string_including('capability=learn decision=deny reason=blocked_at_level level=2 threshold=2'),
+                                a_string_including('capability=read decision=deny reason=stale_revision', "revision=#{revision}"),
+                                a_string_including('operation=check_extinction_status', 'duration_ms='))
+  end
+
+  it 'identifies the transition and warns when the monitor detects a stale protocol' do
+    allow(client.log).to receive(:info)
+    allow(client.log).to receive(:warn)
+    expect(stop(level: 1)).to include(success: true)
+    expect(client.log).to have_received(:info).with(a_string_including('operation=escalate', 'from=0 to=1', 'simulated=false', 'duration_ms='))
+    old = (Time.now.utc - ((configuration[:stale_threshold_hours] + 1) * 3600)).iso8601
+    Legion::Data::Model::Local::Extinction::Transition.on(database: db).update(occurred_at: old)
+    expect(client.monitor_protocol).to include(success: true, stale: true)
+    expect(client.log).to have_received(:warn).with(a_string_including('operation=monitor_protocol', 'status=stale', "last_change=#{old}", 'duration_ms='))
+  end
+
   it 'selects the extinction monitor through the Every runner path' do
     monitor = Legion::Extensions::Extinction::Actor::ProtocolMonitor.allocate
     expect(monitor.use_runner?).to be(true)
@@ -180,16 +205,13 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     end
   end
 
-  it 'reports corrupt recorded times without exposing them, changing containment or interrupting later checks' do
+  it 'reports corrupt recorded times with their original stack and keeps applying containment' do
     expect(stop(level: 2)).to include(success: true)
     invalid = ['private malformed timestamp', '2026-02-31T00:00:00Z', Sequel.blob("\xFF".b)]
     expect(client).to receive(:handle_exception).exactly(invalid.length).times.with(
-      an_instance_of(Legion::Extensions::Extinction::Helpers::OperationError),
-      level: :warn, operation: :monitor_protocol, error_type: 'ArgumentError'
+      an_instance_of(ArgumentError), level: :warn, operation: :monitor_protocol
     ) do |report, **|
-      expect(report.message).to eq('Invalid containment transition timestamp')
-      expect(report.cause).to be_nil
-      expect(report.instance_variables).to be_empty
+      expect(report.backtrace).to include(a_string_including('transition_time'))
     end
     invalid.each do |value|
       Legion::Data::Model::Local::Extinction::Transition.on(database: db).update(occurred_at: value)
@@ -280,19 +302,16 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       .to eq(success: false, reason: :governance_blocked, details: :requires_human_approval)
   end
 
-  it 'reports storage errors without exposing private database details' do
-    failure = IOError.new('private database details')
-    failure.instance_variable_set(:@query, 'private query')
-    failure.set_backtrace(['private backtrace'])
-    allow(local).to receive(:connection) { raise failure, cause: RuntimeError.new('private cause') }
+  it 'passes the storage exception, stack and cause to the native handler and keeps access denied' do
+    failure = IOError.new('database unavailable')
+    failure.set_backtrace(['adapter.rb:42'])
+    cause = RuntimeError.new('connection closed')
+    allow(local).to receive(:connection) { raise failure, cause: cause }
     expect(described_class).to receive(:handle_exception).with(
-      an_instance_of(Legion::Extensions::Extinction::Helpers::OperationError),
-      level: :warn, operation: :check_extinction_status, error_type: 'IOError'
+      equal(failure), level: :warn, operation: :check_extinction_status, agent_id: agent
     ) do |report, **|
-      expect(report.message).to eq('Containment status unavailable')
-      expect(report.cause).to be_nil
-      expect(report.instance_variables).to be_empty
-      expect(report.backtrace).not_to include('private backtrace')
+      expect(report.cause).to equal(cause)
+      expect(report.backtrace).to eq(['adapter.rb:42'])
     end
     expect(allowed?(capability: :read)).to be(false)
   end
@@ -311,18 +330,15 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     end
   end
 
-  it 'reports notification failures using source locations without forwarding private data' do
+  it 'reports the original notification failure with its event and agent' do
     events = Module.new
     stub_const('Legion::Events', events)
-    allow(events).to receive(:emit) { raise IOError, 'private notification' }
+    failure = IOError.new('notification interrupted')
+    allow(events).to receive(:emit) { raise failure }
     expect(client).to receive(:handle_exception).with(
-      an_instance_of(Legion::Extensions::Extinction::Helpers::OperationError),
-      level: :warn, operation: :emit_escalation_event, error_type: 'IOError'
+      equal(failure), level: :warn, operation: :emit_escalation_event, agent_id: agent, event: 'extinction.agent.escalated'
     ) do |report, **|
-      expect(report.message).to eq('Containment escalation notification failed')
-      expect(report.cause).to be_nil
-      expect(report.backtrace).to include(a_string_starting_with('containment_spec.rb:'))
-      expect(report.backtrace.join).not_to include('private notification', __dir__)
+      expect(report.backtrace).to include(a_string_including(__FILE__))
     end
     expect(stop(level: 1)).to include(success: true)
   end
@@ -688,18 +704,15 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     end
 
     [RuntimeError, IOError, NoMethodError].each do |error_type|
-      it "reports a sanitized failure and propagates the original #{error_type} without rolling back containment" do
-        failure = error_type.new('private erasure failure')
-        failure.instance_variable_set(:@payload, 'private payload')
-        install_test_client { |**| raise failure, cause: RuntimeError.new('private cause') }
+      it "reports and propagates the same #{error_type} without rolling back containment" do
+        failure = error_type.new('erasure failed')
+        cause = RuntimeError.new('provider unavailable')
+        install_test_client { |**| raise failure, cause: cause }
         expect(global).to receive(:handle_exception).with(
-          an_instance_of(Legion::Extensions::Extinction::Helpers::OperationError),
-          level: :error, handled: false, operation: :trigger_cryptographic_erasure, error_type: error_type.name
+          equal(failure), level: :error, handled: false, operation: :trigger_cryptographic_erasure
         ) do |report, **|
-          expect(report.message).to eq('Privatecore erasure failed')
-          expect(report.cause).to be_nil
-          expect(report.instance_variables).to be_empty
-          expect(report.backtrace.join).not_to include('private erasure failure', __dir__)
+          expect(report.cause).to equal(cause)
+          expect(report.backtrace).to include(a_string_including(__FILE__))
         end
         expect { terminate_installation }.to raise_error(error_type) { |error| expect(error).to equal(failure) }
         expect(global.log).not_to have_received(:warn).with(/confirmed|complete/)

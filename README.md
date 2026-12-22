@@ -159,12 +159,20 @@ reports `:unavailable`.
 
 Without confirmation, `full_termination` returns `success: false`,
 `reason: :erasure_unconfirmed`, the erasure outcome and `current_level: 4`.
-If the client raises, the runner reports a sanitized error and propagates the
-original exception. In either case, the committed level remains irreversible.
+If the client raises, the runner passes the original exception and stack to
+`handle_exception` and re-raises it. The committed level remains irreversible.
 Repeating the same escalation cannot retry erasure. An explicitly unscoped
 offline simulation never calls Privatecore. An ignored archive write, a disconnect
 or a change of database between the archive and escalation stops termination
 before the transition and reports `:storage_unavailable`.
+
+## Diagnostics
+
+Debug logs show the checked agent, capability, level, threshold, revision,
+decision and reason. A stale revision means containment changed after work
+began. The monitor reports the last transition and configured threshold when
+the state is stale. Info logs distinguish simulated and durable transitions
+and record the measured duration of the transition in milliseconds.
 
 ## Configuration
 

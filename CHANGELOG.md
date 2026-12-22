@@ -2,6 +2,9 @@
 
 ## [0.2.15] - 2026-12-22
 
+### Changed
+- Log capability decisions, revisions, protocol checks, transition timing and denied requests through Legion Logging. Preserve the original exception and stack when reporting storage, event, governance, audit and erasure failures.
+
 ### Fixed
 - Require a complete, durable installation receipt from the existing Privatecore operation before reporting confirmed erasure. A boolean, a generic success, an array count or contradictory evidence leaves erasure unconfirmed and the irreversible stop intact.
 

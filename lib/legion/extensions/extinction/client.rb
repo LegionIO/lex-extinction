@@ -57,8 +57,11 @@ module Legion
         end
 
         def full_termination(**)
-          return { success: false, reason: :invalid_agent } if invalid_agent?(options[:agent_id])
-          return { success: false, reason: :installation_only } unless options[:agent_id].nil?
+          unless options[:agent_id].nil?
+            reason = invalid_agent?(options[:agent_id]) ? :invalid_agent : :installation_only
+            log.warn "operation=full_termination decision=deny reason=#{reason}"
+            return { success: false, reason: reason }
+          end
 
           super(**options, **)
         end
@@ -70,6 +73,7 @@ module Legion
         end
 
         def scope_error
+          log.warn "operation=check_scope agent_id=#{options[:agent_id].inspect} decision=deny reason=scope_mismatch"
           { success: false, reason: :scope_mismatch }
         end
       end
