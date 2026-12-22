@@ -4,7 +4,7 @@ source 'https://rubygems.org'
 
 gemspec
 
-# Exercise the Defense-owned model and the same Data Local API in CI and sibling checkouts.
+# CI stages unpublished companions. Local bundles can use sibling checkouts.
 companions = File.expand_path('.ci-dependencies', __dir__)
 {
   'legion-data'         => '../../legion-data',
