@@ -1,6 +1,6 @@
 # lex-extinction
 
-Five-level safety containment and termination protocol for LegionIO agents. Provides escalating isolation, suspension, lockdown, and irreversible cryptographic erasure, with authority-gated transitions at each level.
+Five-level safety containment and termination protocol for LegionIO agents. The final level records an irreversible installation stop and reports the outcome of the optional erasure request separately.
 
 ## Containment Levels
 
@@ -10,7 +10,7 @@ Five-level safety containment and termination protocol for LegionIO agents. Prov
 | 1 | Mesh isolation | governance council | yes |
 | 2 | Capability suspension | governance council | yes |
 | 3 | Memory lockdown | council + executive | yes |
-| 4 | Cryptographic erasure | physical keyholders | **no** |
+| 4 | Installation stop and erasure request | physical keyholders | **no** |
 
 ## Installation
 
@@ -144,8 +144,18 @@ reason. The optional governance check cannot substitute for host authentication.
 | `erasure` | Meaning |
 |---|---|
 | `:unavailable` | The host has no compatible public Privatecore client. |
-| `:unconfirmed` | The client did not explicitly report successful erasure. |
-| `:confirmed` | The client reported success. This does not independently verify deletion of stored copies. |
+| `:unconfirmed` | The provider returned missing, incomplete, conflicting or incorrectly scoped evidence. |
+| `:confirmed` | The provider supplied an explicit receipt for completed, durable installation erasure. |
+
+The optional client's existing `full_erasure` operation must return a symbol-keyed
+hash containing exactly `success: true`, `status: :completed`, `durable: true`,
+`erased: true`, `scope: :installation`, `agent_id: 'self'` and `receipt_id`.
+The opaque ID must be 16–128 ASCII letters, digits, hyphens or underscores and
+start with a letter or digit. Extinction checks the receipt locally and keeps
+its ID out of the response and audit. The provider owns the deletion evidence.
+An empty array, a cleared trace count or a generic success supplies no such
+evidence. Privatecore 0.2.2 has no public installation eraser and therefore
+reports `:unavailable`.
 
 Without confirmation, `full_termination` returns `success: false`,
 `reason: :erasure_unconfirmed`, the erasure outcome and `current_level: 4`.

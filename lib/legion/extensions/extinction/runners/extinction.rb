@@ -16,6 +16,14 @@ module Legion
           include Legion::Settings::Helper
           extend self
 
+          # This is the complete acknowledgement for the existing installation
+          # request. A trace count or a generic success cannot attest to storage.
+          ERASURE_EVIDENCE = {
+            success: true, status: :completed, durable: true, erased: true,
+            scope: :installation, agent_id: 'self'
+          }.freeze
+          private_constant :ERASURE_EVIDENCE
+
           def escalate(level:, authority:, reason:, agent_id: nil, expected_simulation: nil, **)
             return { success: false, reason: :invalid_agent } if invalid_agent?(agent_id)
 
@@ -233,10 +241,10 @@ module Legion
           end
 
           def erasure_confirmed?(response)
-            return true if response.equal?(true)
+            return false unless response.instance_of?(Hash) && ERASURE_EVIDENCE.eql?(response.except(:receipt_id))
 
-            response.is_a?(Hash) && response[:success].equal?(true) &&
-              !response[:error] && !response[:simulated] && !response[:skipped] && !response[:queued]
+            receipt = response.fetch(:receipt_id, nil)
+            receipt.instance_of?(String) && receipt.ascii_only? && receipt.match?(/\A[A-Za-z0-9][A-Za-z0-9_-]{15,127}\z/)
           end
 
           # The optional LegionIO host supplies the event bus. Standalone

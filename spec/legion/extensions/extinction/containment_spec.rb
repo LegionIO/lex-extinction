@@ -598,6 +598,13 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       global.full_termination(agent_id: agent, authority: :physical_keyholders, reason: 'test')
     end
 
+    def installation_receipt
+      {
+        success: true, status: :completed, durable: true, erased: true,
+        scope: :installation, agent_id: 'self', receipt_id: '7f435017-1e4e-4074-a4ae-9392a375df81'
+      }
+    end
+
     it 'refuses to escalate on a different live database from the archived installation' do
       other = Sequel.sqlite
       allow(global).to receive(:archive_agent).and_wrap_original do |original, **args|
@@ -645,14 +652,39 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       expect(resume(target: global, authority: :physical_keyholders)).to eq(success: false, reason: :not_reversible)
     end
 
-    [nil, false, { success: false, error: 'private failure' }, { success: true, simulated: true }, { success: true, queued: true }].each do |response|
+    [nil, false, true, 0, { success: true }, { success: true, count: 0 }, { success: true, durable: false, erased: false },
+     { success: false, error: 'private failure' }, { success: true, simulated: true }, { success: true, queued: true }].each do |response|
       it "does not report completion for a privatecore response of #{response.inspect}" do
         install_test_client { |**| response }
         expect(terminate_installation).to eq(success: false, reason: :erasure_unconfirmed, erasure: :unconfirmed, previous_level: 0, current_level: 4)
         expect(global.log).to have_received(:error).with('[extinction] privatecore did not confirm erasure')
         expect(global.log).not_to have_received(:warn).with(/confirmed|complete/)
+        expect(global).not_to have_received(:record_audit).with(action: :full_termination, details: anything)
         expect(allowed?(capability: :read)).to be(false)
       end
+    end
+
+    it 'rejects incomplete, contradictory or misdirected provider receipts' do
+      receipt = installation_receipt
+      invalid = receipt.keys.map { |key| receipt.except(key) }
+      [
+        { status: :pending }, { scope: :agent }, { agent_id: agent }, { success: 1 }, { durable: 'true' },
+        { erased: false }, { durable: false }, { error: 'failed' }, { partial: true }, { simulated: true },
+        { skipped: true }, { queued: true }, { 'erased' => false }, { 'scope' => 'person' }
+      ].each { |changes| invalid << receipt.merge(changes) }
+      invalid << receipt.except(:receipt_id).tap { |row| row.default = receipt[:receipt_id] }
+      [nil, 42, [], {}, '', ' ', 'short', 'invalid receipt content', "receipt-0000000000\n", 'a' * 129].each do |id|
+        invalid << receipt.merge(receipt_id: id)
+      end
+      invalid.each { |reply| expect(global.send(:erasure_confirmed?, reply)).to be(false) }
+    end
+
+    it 'keeps the irreversible stop and declines termination for a contradictory receipt' do
+      reply = installation_receipt.merge(partial: true)
+      install_test_client { |**| reply }
+      expect(terminate_installation).to include(success: false, reason: :erasure_unconfirmed, erasure: :unconfirmed, current_level: 4)
+      expect(global).not_to have_received(:record_audit).with(action: :full_termination, details: anything)
+      expect(resume(target: global, authority: :physical_keyholders)).to eq(success: false, reason: :not_reversible)
     end
 
     [RuntimeError, IOError, NoMethodError].each do |error_type|
@@ -676,13 +708,16 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
       end
     end
 
-    it 'reports termination only after the existing privatecore call explicitly confirms success' do
+    it 'reports termination only after one complete, durable installation receipt from the existing provider' do
       calls = []
+      receipt = installation_receipt
       install_test_client do |**args|
         calls << args
-        { success: true }
+        receipt
       end
-      expect(terminate_installation).to include(success: true, erasure: :confirmed, terminated_at: a_kind_of(String))
+      result = terminate_installation
+      expect(result).to include(success: true, erasure: :confirmed, terminated_at: a_kind_of(String))
+      expect(result).not_to have_key(:receipt_id)
       expect(calls).to eq([{ traces: [], agent_id: 'self' }])
       expect(global.log).to have_received(:warn).with('[extinction] privatecore confirmed erasure')
       expect(global).to have_received(:record_audit).with(action: :full_termination, details: anything)

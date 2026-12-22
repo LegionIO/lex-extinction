@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.15] - 2026-12-22
+
+### Fixed
+- Require a complete, durable installation receipt from the existing Privatecore operation before reporting confirmed erasure. A boolean, a generic success, an array count or contradictory evidence leaves erasure unconfirmed and the irreversible stop intact.
+
 ## [0.2.14] - 2026-12-18
 
 ### Dependencies
