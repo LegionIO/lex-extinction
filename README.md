@@ -173,6 +173,8 @@ decision and reason. A stale revision means containment changed after work
 began. The monitor reports the last transition and configured threshold when
 the state is stale. Info logs distinguish simulated and durable transitions
 and record the measured duration of the transition in milliseconds.
+Client resets report whether the client had cached protocol state. They leave
+the durable level intact. A scope mismatch identifies the attempted operation.
 
 ## Configuration
 

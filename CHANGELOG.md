@@ -3,6 +3,7 @@
 ## [0.2.15] - 2026-12-22
 
 ### Changed
+- Identify the rejected operation on client scope mismatches and distinguish clearing a client’s cached protocol state from a durable level change.
 - Log capability decisions, revisions, protocol checks, transition timing and denied requests through Legion Logging. Preserve the original exception and stack when reporting storage, event, governance, audit and erasure failures.
 
 ### Fixed
