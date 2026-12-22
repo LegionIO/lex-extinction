@@ -11,7 +11,7 @@ jobs:
     uses: LegionIO/.github/.github/workflows/ci.yml@main
     with:
       companion-gems: >-
-        ${{ github.event_name == 'pull_request' && '{"lex-agentic-defense":{"repository":"LegionIO/lex-agentic-defense","ref":"4aa883dc510c7f4f6a179608ee082c58b5c5c176"},"lex-privatecore":{"repository":"LegionIO/lex-privatecore","ref":"1b04b35564498c6855d5c1b612597a8c265950ac"}}' || '{}' }}
+        ${{ github.event_name == 'pull_request' && '{"lex-agentic-defense":{"repository":"LegionIO/lex-agentic-defense","ref":"4db80bb7ecaed9b53377d8aea512d5e32d4c5d83"},"lex-privatecore":{"repository":"LegionIO/lex-privatecore","ref":"1b04b35564498c6855d5c1b612597a8c265950ac"}}' || '{}' }}
 
   excluded-files:
     uses: LegionIO/.github/.github/workflows/excluded-files.yml@main
@@ -20,7 +20,7 @@ jobs:
     uses: LegionIO/.github/.github/workflows/security-scan.yml@main
     with:
       companion-gems: >-
-        ${{ github.event_name == 'pull_request' && '{"lex-agentic-defense":{"repository":"LegionIO/lex-agentic-defense","ref":"4aa883dc510c7f4f6a179608ee082c58b5c5c176"},"lex-privatecore":{"repository":"LegionIO/lex-privatecore","ref":"1b04b35564498c6855d5c1b612597a8c265950ac"}}' || '{}' }}
+        ${{ github.event_name == 'pull_request' && '{"lex-agentic-defense":{"repository":"LegionIO/lex-agentic-defense","ref":"4db80bb7ecaed9b53377d8aea512d5e32d4c5d83"},"lex-privatecore":{"repository":"LegionIO/lex-privatecore","ref":"1b04b35564498c6855d5c1b612597a8c265950ac"}}' || '{}' }}
 
   version-changelog:
     uses: LegionIO/.github/.github/workflows/version-changelog.yml@main
