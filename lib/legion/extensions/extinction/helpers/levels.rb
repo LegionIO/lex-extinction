@@ -67,7 +67,7 @@ module Legion
             return false unless levels.is_a?(Hash) && levels.size == LATEST_BLOCK.size
 
             LATEST_BLOCK.all? do |capability, maximum|
-              level = levels[capability]
+              level = levels.fetch(capability, nil)
               level.is_a?(Integer) && level.between?(0, maximum)
             end
           end

@@ -54,6 +54,77 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     target.deescalate(target_level: 0, authority: authority, reason: 'reviewed')
   end
 
+  describe '.allowed_all?' do
+    let(:checks) { %i[read learn pursue reason] }
+
+    it 'reads each policy source once, retaining the status and individual decision logs' do
+      transitions = Legion::Data::Model::Local::Extinction::Transition
+      catalog = Legion::Data::Model::Local::Extinction::SchemaEntry
+      allow(transitions).to receive(:latest).and_call_original
+      allow(catalog).to receive(:defense_state?).and_call_original
+      messages = []
+      allow(described_class.log).to receive(:debug) { |&message| messages << message.call }
+
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: checks)).to be(true)
+      expect(transitions).to have_received(:latest).with(database: db, scope: Digest::SHA256.hexdigest(agent)).once
+      expect(transitions).to have_received(:latest).with(database: db, scope: 'installation').once
+      expect(catalog).to have_received(:defense_state?).once
+      expect(messages.grep(/operation=check_extinction_status/).size).to eq(1)
+      checks.each { |capability| expect(messages).to include(a_string_including("capability=#{capability} decision=allow reason=permitted")) }
+    end
+
+    it 'observes the next revocation, release and stale revision without caching authorization' do
+      initial = revision
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: checks, revision: initial)).to be(true)
+      expect(stop(level: 1)).to include(success: true)
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: checks)).to be(false)
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: %i[read learn])).to be(true)
+      expect(described_class.allowed_all?(agent_id: alternate, capabilities: checks)).to be(true)
+      expect(resume).to include(success: true)
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: checks, revision: initial)).to be(false)
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: checks, revision: nil)).to be(false)
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: checks)).to be(true)
+      expect(stop(level: 2, target: global)).to include(success: true)
+      expect(described_class.allowed_all?(agent_id: alternate, capabilities: %i[read learn])).to be(false)
+      expect(described_class.allowed?(agent_id: agent, capability: :learn, capabilities: [:read])).to be(false)
+    end
+
+    it 'uses one settings snapshot per decision and still logs all denials and permits' do
+      levels = configuration[:blocked_at]
+      messages = []
+      allow(described_class.log).to receive(:debug) { |&message| messages << message.call }
+      allow(described_class).to receive(:status).and_wrap_original do |original, **args|
+        levels[:read] = 0
+        original.call(**args)
+      end
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: %i[read learn])).to be(true)
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: %i[read learn])).to be(false)
+      expect(messages).to include(a_string_including('capability=read decision=deny reason=blocked_at_level', 'threshold=0'))
+      expect(messages.grep(/capability=learn decision=allow/).size).to eq(2)
+    end
+
+    it 'denies invalid lists and malformed settings before accessing storage' do
+      expect(described_class).not_to receive(:status)
+      [nil, :read, 'read', {}, [], [nil], [false], ['read'], [:other], %i[read other], %i[learn learn], [:mesh] * 6].each do |invalid|
+        expect(described_class.allowed_all?(agent_id: agent, capabilities: invalid)).to be(false)
+      end
+      broken = configuration[:blocked_at].except(:read).merge(other: 1)
+      broken.default = 1
+      configuration[:blocked_at] = broken
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: checks)).to be(false)
+    end
+
+    it 'rejects invalid owners, reports a storage failure once and propagates programming errors' do
+      expect(described_class.allowed_all?(agent_id: nil, capabilities: checks)).to be(false)
+      failure = IOError.new('connection lost')
+      allow(local).to receive(:connection).and_raise(failure)
+      expect(described_class).to receive(:handle_exception).once.with(equal(failure), level: :warn, operation: :check_extinction_status, agent_id: agent)
+      expect(described_class.allowed_all?(agent_id: agent, capabilities: checks)).to be(false)
+      allow(local).to receive(:connection).and_raise(NoMethodError, 'invalid call')
+      expect { described_class.allowed_all?(agent_id: agent, capabilities: checks) }.to raise_error(NoMethodError, /invalid call/)
+    end
+  end
+
   it 'distinguishes a permitted read, a blocked level and a stale revision in the GAIA gate' do
     messages = []
     allow(described_class.log).to receive(:debug) { |&message| messages << message.call }
@@ -465,7 +536,9 @@ RSpec.describe Legion::Extensions::Extinction::Containment do
     rows = Legion::Data::Model::Local::Extinction::State.on(database: db)
     rows.insert(id: 1, current_level: 0, active: false, revision: 2)
     first = revision
+    expect(described_class.allowed_all?(agent_id: agent, capabilities: %i[read reason], revision: first)).to be(true)
     rows.update(revision: 4)
+    expect(described_class.allowed_all?(agent_id: agent, capabilities: %i[read reason], revision: first)).to be(false)
     expect(revision).to be > first
     expect(described_class.allowed?(agent_id: agent, capability: :reason, revision: first)).to be(false)
     rows.update(revision: -1)

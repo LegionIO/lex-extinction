@@ -53,20 +53,46 @@ module Legion
         end
 
         def self.allowed?(agent_id:, capability:, **options)
-          config = settings
-          levels = config[:blocked_at] if config.is_a?(Hash)
-          unless Legion::Extensions::Extinction::Helpers::Levels.valid_blocks?(levels: levels)
-            log.warn "operation=allowed capability=#{capability} decision=deny reason=invalid_blocked_at"
+          allowed_all?(agent_id: agent_id, capabilities: [capability], **options.slice(:revision))
+        end
+
+        # One decision reads one policy. No grant or snapshot survives this call.
+        def self.allowed_all?(agent_id:, capabilities:, **options)
+          known = Legion::Extensions::Extinction::Helpers::Levels::LATEST_BLOCK
+          requested = capabilities.dup.freeze if capabilities.is_a?(Array)
+          unless requested&.size&.between?(1, known.size)
+            log.warn 'operation=allowed_all decision=deny reason=invalid_capabilities'
             return false
           end
 
-          threshold = levels[capability]
-          unless threshold
+          requested.each do |capability|
+            next if capability.is_a?(Symbol) && known.key?(capability)
+
             log.warn "operation=allowed capability=#{capability.inspect} decision=deny reason=unknown_capability"
+            return false
+          end
+          unless requested.uniq.size == requested.size
+            log.warn "operation=allowed_all capabilities=#{requested.join(',')} decision=deny reason=duplicate_capability"
+            return false
+          end
+
+          config = settings
+          levels = config[:blocked_at] if config.is_a?(Hash)
+          levels = levels.dup.freeze if levels.is_a?(Hash)
+          unless Legion::Extensions::Extinction::Helpers::Levels.valid_blocks?(levels: levels)
+            requested.each { |name| log.warn "operation=allowed capability=#{name} decision=deny reason=invalid_blocked_at" }
             return false
           end
 
           result = status(agent_id: agent_id)
+          revision = options.slice(:revision)
+          decisions = requested.map do |capability|
+            permitted?(agent_id: agent_id, capability: capability, threshold: levels.fetch(capability), result: result, **revision)
+          end
+          decisions.all?
+        end
+
+        def self.permitted?(agent_id:, capability:, threshold:, result:, **options)
           denial = if !result[:available]
                      result[:reason] || :unavailable
                    elsif result[:level] >= threshold
@@ -80,6 +106,7 @@ module Legion
           end
           denial.nil?
         end
+        private_class_method :permitted?
       end
     end
   end

@@ -68,6 +68,9 @@ require 'legion/extensions/extinction/containment'
 
 ready = Legion::Extensions::Extinction::Containment.prepare!
 allowed = ready && Legion::Extensions::Extinction::Containment.allowed?(agent_id: configured_agent_id, capability: :pursue)
+can_prepare = ready && Legion::Extensions::Extinction::Containment.allowed_all?(
+  agent_id: configured_agent_id, capabilities: %i[read learn pursue]
+)
 status = Legion::Extensions::Extinction::Containment.status(agent_id: configured_agent_id)
 ```
 
@@ -88,12 +91,18 @@ or temporary table using either name denies the check.
 | 3 | `:read` for private memory access |
 | 4 | All of the above remain withheld |
 
+For one decision that requires several capabilities, pass a nonempty array of
+distinct capability symbols to `allowed_all?`. It reads the effective policy once,
+checks every requested capability against the same thresholds and revision,
+and logs each decision. It returns true only if all pass. Each new call reads
+the policy again. Empty lists, duplicate entries and unknown names are denied.
+
 Check before dispatch and again before accepting an in-flight result. The gate returns
 a decision for the instant of the read. The caller enforces it. A decision never
 authorizes sending, deleting, or taking external actions.
 
 Keep `status[:revision]` from before dispatch. Pass it as `revision:` on the second
-`allowed?` check. A pause followed by a release invalidates that work even when
+`allowed?` or `allowed_all?` check. A pause followed by a release invalidates that work even when
 the current level has returned to normal. Unrelated agents' transitions leave this
 token unchanged. Older Defense databases use their prior history fingerprint until
 their durable transition counter migration runs.

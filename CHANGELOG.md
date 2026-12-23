@@ -2,6 +2,9 @@
 
 ## [0.2.15] - 2026-12-22
 
+### Added
+- Check multiple required capabilities together with `Containment.allowed_all?`. Each call reads one fresh local policy, applies a consistent set of thresholds and logs every capability decision. Single checks keep the existing `allowed?` interface.
+
 ### Changed
 - Identify the rejected operation on client scope mismatches and distinguish clearing a client’s cached protocol state from a durable level change.
 - Log capability decisions, revisions, protocol checks, transition timing and denied requests through Legion Logging. Preserve the original exception and stack when reporting storage, event, governance, audit and erasure failures.
