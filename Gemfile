@@ -4,6 +4,9 @@ source 'https://rubygems.org'
 
 gemspec
 
+# Compile against the preview ABI instead of loading the precompiled SQLite extension.
+gem 'sqlite3', force_ruby_platform: RUBY_VERSION.start_with?('4.1.') && RUBY_PATCHLEVEL.negative?
+
 # CI stages unpublished companions. Local bundles can use sibling checkouts.
 companions = File.expand_path('.ci-dependencies', __dir__)
 {
