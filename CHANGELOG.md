@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.16] - 2026-12-31
+
+### Fixed
+- Compile SQLite from source on Ruby 4.1 previews so the full test suite loads an extension built for the preview ABI. Stable Ruby versions retain their normal dependency selection.
+
 ## [0.2.15] - 2026-12-22
 
 ### Added
