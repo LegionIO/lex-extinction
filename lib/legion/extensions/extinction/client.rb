@@ -21,44 +21,50 @@ module Legion
 
         # Only a client can discard its own in-memory simulation.
         def reset!(**)
+          cached = !@protocol_state.nil?
           @protocol_state = nil
+          log.debug { "operation=reset scope=client cached_state=#{cached} durable_state=unchanged" }
+          nil
         end
 
         # Ordinary options are defaults. A client bound to one agent cannot be
         # retargeted to another agent or to the installation by a later payload.
         def escalate(**kwargs)
-          return scope_error if mismatched?(kwargs)
+          return scope_error(operation: __method__) if mismatched?(kwargs)
 
           super(**options, **kwargs)
         end
 
         def deescalate(**kwargs)
-          return scope_error if mismatched?(kwargs)
+          return scope_error(operation: __method__) if mismatched?(kwargs)
 
           super(**options, **kwargs)
         end
 
         def extinction_status(**kwargs)
-          return scope_error if mismatched?(kwargs)
+          return scope_error(operation: __method__) if mismatched?(kwargs)
 
           super(**options, **kwargs)
         end
 
         def monitor_protocol(**kwargs)
-          return scope_error if mismatched?(kwargs)
+          return scope_error(operation: __method__) if mismatched?(kwargs)
 
           super(**options, **kwargs)
         end
 
         def archive_agent(**kwargs)
-          return scope_error if mismatched?(kwargs)
+          return scope_error(operation: __method__) if mismatched?(kwargs)
 
           super(**options, **kwargs)
         end
 
         def full_termination(**)
-          return { success: false, reason: :invalid_agent } if invalid_agent?(options[:agent_id])
-          return { success: false, reason: :installation_only } unless options[:agent_id].nil?
+          unless options[:agent_id].nil?
+            reason = invalid_agent?(options[:agent_id]) ? :invalid_agent : :installation_only
+            log.warn "operation=full_termination decision=deny reason=#{reason}"
+            return { success: false, reason: reason }
+          end
 
           super(**options, **)
         end
@@ -69,7 +75,8 @@ module Legion
           !options[:agent_id].nil? && kwargs.key?(:agent_id) && kwargs[:agent_id] != options[:agent_id]
         end
 
-        def scope_error
+        def scope_error(operation:)
+          log.warn "operation=#{operation} agent_id=#{options[:agent_id].inspect} decision=deny reason=scope_mismatch"
           { success: false, reason: :scope_mismatch }
         end
       end

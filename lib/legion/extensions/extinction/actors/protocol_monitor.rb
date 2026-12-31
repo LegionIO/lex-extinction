@@ -23,6 +23,7 @@ module Legion
               raise ArgumentError, 'extensions.extinction.monitor_interval must be a finite positive number of seconds'
             end
 
+            log.debug { "operation=schedule_protocol_monitor interval_seconds=#{interval} function=#{function}" }
             interval
           end
         end

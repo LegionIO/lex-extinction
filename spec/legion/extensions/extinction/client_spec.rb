@@ -33,9 +33,18 @@ RSpec.describe Legion::Extensions::Extinction::Client do
 
   it 'resets only its own simulation without exposing a runner reset operation' do
     expect(client.escalate(level: 1, authority: :governance_council, reason: 'fixture')).to include(success: true, simulated: true)
-    client.reset!
+    messages = []
+    allow(client.log).to receive(:debug) { |&message| messages << message.call }
+    expect(client.reset!).to be_nil
+    expect(messages).to include(a_string_including('operation=reset scope=client cached_state=true durable_state=unchanged'))
     expect(client.extinction_status[:state]).to include(current_level: 0, simulated: true)
     expect(Legion::Extensions::Extinction::Runners::Extinction.public_instance_methods(false))
       .to contain_exactly(:escalate, :deescalate, :extinction_status, :monitor_protocol, :archive_agent, :full_termination)
+  end
+
+  it 'identifies which client operation the scope check rejected' do
+    pinned = described_class.new(agent_id: 'agent-one')
+    expect(pinned.log).to receive(:warn).with(a_string_including('operation=archive_agent', 'reason=scope_mismatch'))
+    expect(pinned.archive_agent(agent_id: 'agent-two', reason: 'test')).to eq(success: false, reason: :scope_mismatch)
   end
 end
